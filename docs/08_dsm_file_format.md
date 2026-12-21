@@ -162,13 +162,13 @@ Generates `TEditor` (or `Object(TEditor)` if it has `EnterKeyPressed`). Editable
 
 ### 5.6 `TControlListBox` (Tail Fields)
 
-Generates `TListBox` (or `Object(TListBox)` with `Click`/`DoubleClick`). Populated at runtime via `Write`/`Writeln` and queried via `GetSelectionIndex`/`SetSelectionIndex`/`Readln`.
+Generates `TListBox` (or `Object(TListBox)` with `Click`/`DoubleClick`). Binary-verified against `Snap2Motion.exe` (`TControlListBox.Save @ 0x0073c67c`, `TControlListBox.Load @ 0x0073c6cc`, `TControlListBox.Create @ 0x0073bd3c`): **no list items are serialized in `.DSM`** (Snap2Motion's `TListPropertyEditor` has no design-time item list); entries are populated strictly at runtime via `Write`/`Writeln` and queried via `GetSelectionIndex`/`SetSelectionIndex`/`Readln`.
 
 | Offset | Example Line | Field Name | Type | Meaning & Effect on Project |
 | :---: | :--- | :--- | :--- | :--- |
-| +0 | `1` | `list_style` | `int` (`1..2`) | Widget style: `1` = full scrollable list box (`tk.Listbox`), `2` = read-only drop-down combo box (`ttk.Combobox`). |
-| +1 | `FALSE` | `flag_1` | `bool` | Auxiliary listbox option (e.g., sorting/scroll flag). |
-| +2 | `FALSE` | `flag_2` | `bool` | Auxiliary listbox option. |
+| +0 | `1` | `list_style` | `int` (`1..2`) | Widget style (`+0x40`, default `1`): `1` = Always Present Full Size (`tk.Listbox`), `2` = Drop Down Style List (`ttk.Combobox`). |
+| +1 | `FALSE` | `flag_1` | `bool` | Legacy/reserved boolean (`+0x44`, initialized `FALSE` by `TControlListBox.Create`). |
+| +2 | `TRUE` | `flag_2` | `bool` | Legacy/reserved boolean (`+0x45`, initialized `TRUE` by `TControlListBox.Create`). |
 
 ### 5.7 `TBitmapPart` (`ControlBitmapPart`, Standalone Graphic Child)
 
@@ -292,7 +292,7 @@ Supported `BLOCK_CLASSES`:
 ### 7.3 `BlockField` (Block Slots & Nested Expressions)
 
 Every `BlockField` starts with **4 common header lines**:
-1. `class_name` (one of the 17 `FIELD_CLASSES`)
+1. `class_name` (one of the 19 `FIELD_CLASSES`)
 2. `<ref> {reference}`
 3. `left top right bottom` (`bounds`, 4 ints relative to parent block)
 4. `expression`: either `nil` (literal/dropdown value follows) **or** a full nested `TNumericExpression` / `TBooleanExpression` `BlockNode`
@@ -307,7 +307,7 @@ Followed by class-specific `properties` lines:
 | `TStringField` | *(omitted if `expression != nil`)*; else `value_type`, `enabled`, `value` | String literal slot. |
 | `TPathNameField` | `type_hint`, `visible`, `display_name`, `qualified_name`, `scope`, `member_name`, `flag_1`, `flag_2`, `flag_3` | Qualified symbol path (e.g., `Main.LED1.Turn`). |
 | `TParameterNameField` | `type_hint`, `visible`, `display_name`, `code_name`, `value_type`, `result_type`, `enabled`, `default_value`, `value_flag` | Formal procedure parameter reference. |
-| `TNumberVariableListField`, `TBooleanVariableListField`, `TDigitalInputListField`, `TDigitalOutputListField`, `TAnalogInputListField`, `TNAxisListField` | `type_hint`, `visible`, `display_name`, `code_name`, `selected_index` | Project-wide dropdown selector for variables, I/O, or multi-axis groups. |
+| `TNumberVariableListField`, `TBooleanVariableListField`, `TDigitalInputListField`, `TDigitalOutputListField`, `TAnalogInputListField`, `TNAxisListField`, `TModbusWordOrNumberListField`, `TModbusCoilListField` | `type_hint`, `visible`, `display_name`, `code_name`, `selected_index` | Project-wide dropdown selector for variables, I/O, multi-axis groups, or Modbus words/coils. |
 | `T1AxisListField` | Same 5 lines + `extra_flag` | Single-axis dropdown selector (`T1Axis`). |
 | `TPlateListField` | Same 5 lines (`selected_index` = choice count `N`) + `N × (display_name, code_name)` | Plate dropdown selector with serialized choices. |
 | `TLocalListField` | `type_hint`, `visible`, `display_name`, `code_name`, `choice_count` + `N × (display_name, code_name)` | Local/fixed enum dropdown (e.g., `red`/`green`/`blue`, `On`/`Off`). |

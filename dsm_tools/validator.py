@@ -732,7 +732,7 @@ def validate_project(
                     "Set text_alignment to 0, 1, or 2.",
                 )
         elif isinstance(ctrl, ControlListBox):
-            if ctrl.list_style not in (0, 1, 2):
+            if ctrl.list_style not in (1, 2):
                 report.add(
                     "error", "INVALID_LIST_STYLE", loc,
                     f"ControlListBox.list_style is {ctrl.list_style!r}, expected 1 (full list) or 2 (drop-down).",

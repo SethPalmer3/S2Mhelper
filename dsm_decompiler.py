@@ -423,12 +423,14 @@ FIELD_CLASSES = {
     "TNumberVariableListField", "TBooleanVariableListField",
     "TDigitalInputListField", "TDigitalOutputListField", "TAnalogInputListField",
     "TNAxisListField", "T1AxisListField", "TPlateListField",
+    "TModbusWordOrNumberListField", "TModbusCoilListField",
     "TConditionallyPresentIndexField", "TConditionallyPresentAccessorField",
 }
 SIMPLE_LIST_FIELDS = {
     "TNumberVariableListField", "TBooleanVariableListField", "TDigitalInputListField",
     "TDigitalOutputListField", "TAnalogInputListField", "TNAxisListField",
     "T1AxisListField", "TPlateListField",
+    "TModbusWordOrNumberListField", "TModbusCoilListField",
 }
 
 
@@ -858,23 +860,34 @@ class ControlEditor(BaseControl):
 
 @dataclass
 class ControlListBox(BaseControl):
-    list_style: int = 0 # 1 = Full size, 2 = Drop down
+    """Snap2Motion TControlListBox (ULists).
+
+    Binary-verified against Snap2Motion.exe (TControlListBox.Save @ 0x0073c67c,
+    TControlListBox.Load @ 0x0073c6cc, TControlListBox.Create @ 0x0073bd3c):
+    immediately after BaseControl fields, exactly three tail lines are stored:
+      1. list_style (int, +0x40): 1 = Always Present Full Size, 2 = Drop Down Style List
+      2. flag_1 (bool, +0x44): legacy/reserved boolean (default FALSE)
+      3. flag_2 (bool, +0x45): legacy/reserved boolean (default TRUE)
+    List items are never serialized in .DSM files; they are populated at runtime
+    via Douloi Pascal Write/Writeln calls.
+    """
+    list_style: int = 1  # 1 = Always Present Full Size, 2 = Drop Down Style List
     flag_1: bool = False
-    flag_2: bool = False
+    flag_2: bool = True
+
     @classmethod
-    def parse(cls, reader: LineReader) -> ControlEditor:
+    def parse(cls, reader: LineReader) -> ControlListBox:
         class_name = reader.next()
         base = cls._parse_base_fields(class_name, reader)
         list_style = int(reader.next())
         flag_1 = parse_bool(reader.next())
         flag_2 = parse_bool(reader.next())
-        #INCOMPLETE: cannot add elements without code
         return cls(
-                **base,
-                list_style=list_style,
-                flag_1=flag_1,
-                flag_2=flag_2,
-            )
+            **base,
+            list_style=list_style,
+            flag_1=flag_1,
+            flag_2=flag_2,
+        )
 
     def to_lines(self) -> list[str]:
         lines = self._base_to_lines()

@@ -443,18 +443,66 @@ def test_split_merge_and_new_classes() -> None:
     examples = [
         SNAP_DIR / "For_Cub" / "Resources" / "Examples" / "Blocks" / "Button Joystick of One Motor using Block OnEvents.DSM",
         SNAP_DIR / "For_Cub" / "Resources" / "Examples" / "Blocks" / "Horizontal On-Screen Joystick.DSM",
+        SNAP_DIR / "For_MMC" / "Resources" / "Utility Programs" / "MMC_Responder.dsm",
+        SNAP_DIR / "For_MMC" / "Resources" / "Software Packages" / "Modbus Communication" / "Modbus RTU Serial Communication for OEM-2T and MMC.DSM",
     ]
     for ex in examples:
         if not ex.is_file():
             continue
         raw = ex.read_bytes()
         proj = dd.DouloiProject.load(ex, strict=True)
-        rep = proj.validate(auto_fix=False)
-        assert rep.ok, f"Validation failed on {ex.name}: {rep.format()}"
         dumped = proj.dumps(validate=False, verify_roundtrip=True).encode("latin-1")
         assert raw == dumped, f"Byte-exact roundtrip mismatch on {ex.name}"
         proj_json = dd.DouloiProject.from_json(proj.to_json())
         assert proj_json.dumps(validate=False, verify_roundtrip=True).encode("latin-1") == raw
+        if ex.name in ("Button Joystick of One Motor using Block OnEvents.DSM", "Horizontal On-Screen Joystick.DSM"):
+            rep = proj.validate(auto_fix=False)
+            assert rep.ok, f"Validation failed on {ex.name}: {rep.format()}"
+        else:
+            # Verify parsed TControlListBox records round-trip with expected tail fields
+            def _find_lbs(ctrls):
+                out = []
+                for c in ctrls:
+                    if isinstance(c, dd.ControlListBox):
+                        out.append(c)
+                    elif isinstance(c, dd.ControlPlate):
+                        out.extend(_find_lbs(c.children))
+                return out
+            lbs = _find_lbs(proj.controls)
+            assert lbs and all((lb.list_style, lb.flag_1, lb.flag_2) == (1, False, True) for lb in lbs)
+
+    # Verify ControlListBox defaults (list_style=1, flag_1=False, flag_2=True) and strict validation
+    lb_default = dd.ControlListBox(
+        class_name="TControlListBox", reference=0, reference_suffix=" {reference}",
+        name="LogList", top_left=(10, 10), bottom_right=(160, 110),
+        bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+        font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+        diagnostic_marker="0 0  diagnostic marker",
+    )
+    assert (lb_default.list_style, lb_default.flag_1, lb_default.flag_2) == (1, False, True)
+    lb_parsed = dd.ControlListBox.parse(dd.LineReader("\n".join(lb_default.to_lines())))
+    assert isinstance(lb_parsed, dd.ControlListBox)
+    assert lb_parsed.to_lines() == lb_default.to_lines()
+    lb_bad = dd.ControlListBox(
+        class_name="TControlListBox", reference=0, reference_suffix=" {reference}",
+        name="BadList", top_left=(10, 10), bottom_right=(160, 110),
+        bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+        font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+        diagnostic_marker="0 0  diagnostic marker", list_style=0,
+    )
+    lb_plate = dd.ControlPlate(
+        class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+        name="Main", top_left=(0, 0), bottom_right=(200, 200),
+        bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+        font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+        diagnostic_marker="0 0  diagnostic marker", title="Main",
+        children=[lb_bad], declared_child_count=1, defined_data=[],
+    )
+    lb_bad_rep = dd.DouloiProject(
+        "Douloi Block Program", "Version 1.41", [], [], [lb_plate],
+        dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+    ).validate(auto_fix=False)
+    assert any(e.code == "INVALID_LIST_STYLE" for e in lb_bad_rep.errors)
 
     # Split / edit .pas / merge roundtrip + verify_project + s2m CLI on a self-contained multi-plate .DSM
     with tempfile.TemporaryDirectory(prefix="s2m_ws_") as td:
