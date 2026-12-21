@@ -33,9 +33,10 @@ python s2m.py split path\to\project.dsm .\project_ws
 # Merge edited code/*.pas files back into a validated .DSM:
 python s2m.py merge .\project_ws path\to\project.dsm
 
-# Convert .DSM <-> .json, validate without writing, or decrypt a .enc library:
+# Convert .DSM <-> .json, validate without writing, trim bloat, or decrypt a .enc library:
 python s2m.py convert path\to\project.dsm path\to\project.json
 python s2m.py check path\to\project.dsm --strict
+python s2m.py trim path\to\project.dsm path\to\project_slim.dsm --target oem-2t-512 --flash
 python s2m.py decrypt path\to\library.enc .\library.pas
 
 # Run the complete automated test suite:
@@ -65,14 +66,15 @@ python s2m.py test
 
 ```text
 snap2motion_compiler/
-├── s2m.py                           # Unified end-user CLI entrypoint (ui/verify/compile/convert/split/merge/check/decrypt/test)
+├── s2m.py                           # Unified end-user CLI entrypoint (ui/verify/compile/convert/split/merge/check/trim/decrypt/test)
 ├── pyproject.toml                   # Package metadata & `s2m` console script entry point
 ├── dsm_compiler.py                  # Standalone ARM Thumb-2 compiler CLI
 ├── dsm_decompiler.py                # Core .DSM/.JSON AST, parser & serializer (re-exports dsm_tools)
 ├── verify_project.py                # 3-stage pre-flight verifier & Fast-Attach symbol-cache builder
 ├── dsm_tools/
 │   ├── validator.py                 # Structural & Douloi Pascal validator + auto-fixer
-│   └── workspace.py                 # Git-friendly --split / --merge (.json + code/*.pas)
+│   ├── workspace.py                 # Git-friendly --split / --merge (.json + code/*.pas)
+│   └── trimmer.py                   # Heuristic .DSM code-size & dead-code trimmer
 ├── douloi_compiler/
 │   ├── enc.py                       # .enc hex stream cipher ({$E+}/{$E-})
 │   ├── lexer.py                     # Douloi Pascal lexer & live preprocessor

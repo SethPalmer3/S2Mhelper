@@ -1,4 +1,11 @@
-"""Modular tooling for Snap2Motion .DSM projects (validation & split/merge workspaces)."""
+"""Modular tooling for Snap2Motion .DSM projects (validation, split/merge workspaces, & heuristic trimming)."""
+from .trimmer import (
+    CompiledSizeSnapshot,
+    TrimOptions,
+    TrimReport,
+    measure_compiled_size,
+    trim_project,
+)
 from .validator import (
     DSMValidationError,
     ValidationIssue,
@@ -11,10 +18,15 @@ from .workspace import (
 )
 
 __all__ = [
+    "CompiledSizeSnapshot",
     "DSMValidationError",
+    "TrimOptions",
+    "TrimReport",
     "ValidationIssue",
     "ValidationReport",
-    "validate_project",
     "export_workspace",
     "import_workspace",
+    "measure_compiled_size",
+    "trim_project",
+    "validate_project",
 ]

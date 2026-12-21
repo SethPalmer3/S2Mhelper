@@ -10,6 +10,7 @@ Quick examples:
     python s2m.py split project.dsm ws_dir   # Export Git-friendly project.json + code/*.pas
     python s2m.py merge ws_dir out.dsm       # Merge edited workspace back into a validated .DSM
     python s2m.py check project.dsm          # Validate .DSM / .json / workspace without writing
+    python s2m.py trim project.dsm           # Heuristically slim dead code, vars & empty stubs
     python s2m.py decrypt lib.enc lib.pas    # Decrypt an encrypted Douloi .enc library
     python s2m.py test                       # Run the full automated test suite
 """
@@ -152,6 +153,36 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return dsm_decompiler.main(argv)
 
 
+def _cmd_trim(args: argparse.Namespace) -> int:
+    import dsm_decompiler
+
+    argv = [str(args.input)]
+    if args.output:
+        argv.append(str(args.output))
+    argv.append("--trim")
+    if args.target:
+        argv.extend(["--target", args.target])
+    if args.flash:
+        argv.append("--flash")
+    if args.aggressive:
+        argv.append("--aggressive")
+    if args.strip_comments:
+        argv.append("--strip-comments")
+    if args.dry_run:
+        argv.append("--dry-run")
+    if args.verbose:
+        argv.append("--verbose")
+    if args.in_place:
+        argv.append("--in-place")
+    if args.strict:
+        argv.append("--strict")
+    if args.no_validate:
+        argv.append("--no-validate")
+    for sym in args.keep or ():
+        argv.extend(["--keep", sym])
+    return dsm_decompiler.main(argv)
+
+
 def _cmd_test(_args: argparse.Namespace) -> int:
     suites = [
         ROOT / "tests" / "test_compiler.py",
@@ -241,6 +272,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--strict", action="store_true", help="Treat dangling member references as hard errors")
     p_chk.add_argument("--no-fix", action="store_true", help="Report auto-fixable issues as errors")
     p_chk.set_defaults(func=_cmd_check)
+
+    # trim
+    p_trm = sub.add_parser("trim", help="Heuristically slim a .DSM project (dead code, unused vars, empty stubs, call pairs)")
+    p_trm.add_argument("input", help="Input .dsm file, .json file, or split workspace directory")
+    p_trm.add_argument("output", nargs="?", help="Output .dsm/.json path (default: <input_stem>_trimmed.dsm)")
+    p_trm.add_argument("--target", choices=targets, help="Measure before/after compiled Flash/SRAM/Data size for target")
+    p_trm.add_argument("--flash", action="store_true", help="Measure with CompileToFlash enabled")
+    p_trm.add_argument("--aggressive", action="store_true", help="Also prune unused constants, strip comments, and strip all unreferenced empty stubs")
+    p_trm.add_argument("--strip-comments", action="store_true", help="Strip non-directive Pascal comments and blank lines")
+    p_trm.add_argument("--keep", action="append", default=[], help="Symbol name to always preserve (repeatable)")
+    p_trm.add_argument("--dry-run", action="store_true", help="Report savings without writing an output file")
+    p_trm.add_argument("--verbose", action="store_true", help="Print every removed symbol and factored helper")
+    p_trm.add_argument("--in-place", action="store_true", help="Overwrite input file with trimmed output")
+    p_trm.add_argument("--strict", action="store_true", help="Treat dangling member references as hard errors")
+    p_trm.add_argument("--no-validate", action="store_true", help="Skip post-trim validation and round-trip checks")
+    p_trm.set_defaults(func=_cmd_trim)
 
     # decrypt
     p_dec = sub.add_parser("decrypt", help="Decrypt a Douloi .enc library into plain Douloi Pascal")

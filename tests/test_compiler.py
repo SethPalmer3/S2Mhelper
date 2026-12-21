@@ -576,6 +576,154 @@ def test_split_merge_and_new_classes() -> None:
     print("[PASS] TBlock_OnEvent, TBitmapPart, --split/--merge workspace, verify_project & s2m CLI")
 
 
+def test_dsm_trimmer() -> None:
+    """Test heuristic .DSM trimmer (empty stubs, DCE, dead vars/consts, call-pair factoring, CLI)."""
+    import tempfile
+    import dsm_decompiler as dd
+    import s2m
+
+    base = dict(
+        reference=0, reference_suffix=" {reference}",
+        bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+        font_size=8, extra_int=0, block_stream=[dd.BlockGap(["nil"])],
+        diagnostic_marker="0 0  diagnostic marker",
+    )
+    mk_proc = lambda nm, src, cls="TUserProcedure": dd.UserCodeBlock(
+        cls, 0, " {reference}", True, src, True,
+        "function" if cls == "TUserFunction" else "procedure", nm,
+    )
+    mk_var = lambda nm, vt="longint", arr=False, init="10": dd.UserVariable(
+        "TUserVariable", 0, " {reference}", True, nm, vt, arr, init, 0 if arr else 1, 0,
+    )
+
+    go_btn = dd.ControlButton(
+        class_name="TControlButton", name="GoBtn",
+        top_left=(10, 10), bottom_right=(100, 40),
+        procedures=[
+            mk_proc("Click", "procedure Click;\n  begin\n  Main.Sub.LoadCfg;\n  Main.Sub.LiveWork;\n  end;"),
+            mk_proc("MouseDown", "procedure MouseDown;\n  begin\n  {your program goes here}\n  end;"),
+            mk_proc("MouseUp", "procedure MouseUp;\n  begin\n  end;"),
+        ],
+        caption="Go", checked_flag=False, **base,
+    )
+    sub_plate = dd.ControlPlate(
+        class_name="TControlPlate", name="Sub",
+        top_left=(10, 50), bottom_right=(250, 200), title="Sub",
+        procedures=[
+            mk_proc("Setup", "procedure Setup;\n  begin\n  end;"),
+            mk_proc("CanClose", "function CanClose:boolean;\n  begin\n  end;", cls="TUserFunction"),
+        ],
+        children=[go_btn], declared_child_count=1,
+        defined_data=[
+            dd.UserConstant("TUserConstant", 0, " {reference}", True, "ArrMax", "4"),
+            dd.UserConstant("TUserConstant", 0, " {reference}", True, "UnusedConst", "99"),
+            mk_var("V1", "double"), mk_var("V2", "double"), mk_var("V3", "double"),
+            mk_var("V4", "double"), mk_var("V5", "double"), mk_var("V6", "double"),
+            mk_var("Buf", "longint", arr=True, init="ArrMax"),
+            mk_var("DeadVar1", "double"),
+            mk_var("DeadVar2", "longint"),
+            mk_proc("LiveHelper", "procedure LiveHelper;\n  begin\n  Buf[0]:=1;\n  Delay(round(250));\n  end;"),
+            mk_proc("LiveWork", "procedure LiveWork;\n  begin\n  {user comment}\n  {$IFDEF ct_Cub}\n  LiveHelper;\n  {$ENDIF}\n  LiveHelper;\n  end;"),
+            mk_proc("LoadCfg", (
+                "procedure LoadCfg;\n  begin\n"
+                "  V1:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  V2:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  V3:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  V4:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  V5:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  V6:=FileReadDouble(BlockFile1);\n  FileAdvanceToNextLine(BlockFile1);\n"
+                "  end;"
+            )),
+            mk_proc("DeadTransitiveLeaf", "procedure DeadTransitiveLeaf;\n  begin\n  DeadVar2:=42;\n  end;"),
+            mk_proc("DeadTop", "procedure DeadTop;\n  begin\n  DeadTransitiveLeaf;\n  end;"),
+            mk_proc("KeptByUser", "procedure KeptByUser;\n  begin\n  V1:=0;\n  end;"),
+        ],
+        **base,
+    )
+    main_plate = dd.ControlPlate(
+        class_name="TControlPlate", name="Main",
+        top_left=(0, 0), bottom_right=(300, 260), title="Main",
+        procedures=[
+            mk_proc("Setup", "procedure Setup;\n  begin\n  end;"),
+            mk_proc("CanClose", "function CanClose:boolean;\n  begin\n  end;", cls="TUserFunction"),
+        ],
+        children=[sub_plate], declared_child_count=1,
+        defined_data=[
+            # Duplicate name of Main.Sub.LoadCfg on Main — must be pruned because only Main.Sub.LoadCfg is called!
+            mk_proc("LoadCfg", "procedure LoadCfg;\n  begin\n  end;"),
+        ],
+        **base,
+    )
+    proj = dd.DouloiProject(
+        "Douloi Block Program", "Version 1.41", [], [], [main_plate],
+        dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="s2m_trim_") as td:
+        in_dsm = Path(td) / "demo.dsm"
+        out_dsm = Path(td) / "demo_slim.dsm"
+        proj.dump(in_dsm, validate=True, auto_fix=False, verify_roundtrip=True)
+
+        # Run via unified s2m CLI with --target cub, --aggressive, and --keep
+        rc = s2m.main([
+            "trim", str(in_dsm), str(out_dsm),
+            "--target", "cub", "--aggressive", "--keep", "KeptByUser", "--strict",
+        ])
+        assert rc == 0 and out_dsm.is_file()
+
+        slim = dd.DouloiProject.load(out_dsm, strict=True)
+        vrep = slim.validate(auto_fix=False, strict_refs=True)
+        assert vrep.ok, vrep.format()
+
+        slim_main = slim.controls[0]
+        slim_sub = slim_main.children[0]
+        slim_btn = slim_sub.children[0]
+
+        # 1. Empty button stubs removed, Click kept; plate Setup/CanClose kept
+        assert [p.defined_name for p in slim_btn.procedures] == ["Click"]
+        assert {p.defined_name for p in slim_sub.procedures} == {"Setup", "CanClose"}
+
+        # 2. Dead procs (including duplicate Main.LoadCfg & transitive DeadTop -> DeadTransitiveLeaf) removed;
+        #    live procs & --keep KeptByUser preserved; _TrimRead1 helper synthesized
+        main_pnames = {d.defined_name for d in slim_main.defined_data if isinstance(d, dd.UserCodeBlock)}
+        sub_pnames = {d.defined_name for d in slim_sub.defined_data if isinstance(d, dd.UserCodeBlock)}
+        assert "LoadCfg" not in main_pnames
+        assert {"LiveHelper", "LiveWork", "LoadCfg", "KeptByUser", "_TrimRead1"}.issubset(sub_pnames)
+        assert "DeadTop" not in sub_pnames and "DeadTransitiveLeaf" not in sub_pnames
+
+        # 3. Dead vars & aggressive dead const removed; live vars & array-bound ArrMax preserved
+        sub_vnames = {d.name for d in slim_sub.defined_data if isinstance(d, dd.UserVariable)}
+        sub_cnames = {d.name for d in slim_sub.defined_data if isinstance(d, dd.UserConstant)}
+        assert "DeadVar1" not in sub_vnames and "DeadVar2" not in sub_vnames
+        assert {"V1", "V6", "Buf"}.issubset(sub_vnames)
+        assert "ArrMax" in sub_cnames and "UnusedConst" not in sub_cnames
+
+        # 4. Delay(round(250)) simplified; {$IFDEF} directive preserved while {user comment} stripped
+        live_helper = next(d for d in slim_sub.defined_data if getattr(d, "defined_name", "") == "LiveHelper")
+        live_work = next(d for d in slim_sub.defined_data if getattr(d, "defined_name", "") == "LiveWork")
+        assert "Delay(250);" in live_helper.source_code
+        assert "{$IFDEF ct_Cub}" in live_work.source_code and "{user comment}" not in live_work.source_code
+
+        # 5. Compiled binary actually shrank in both SRAM code and Data RAM
+        sz_before = dd.measure_compiled_size(dd.DouloiProject.load(in_dsm), target="cub", compile_to_flash=False)
+        sz_after = dd.measure_compiled_size(slim, target="cub", compile_to_flash=False)
+        assert sz_after.sram_code_used < sz_before.sram_code_used
+        assert sz_after.data_used < sz_before.data_used
+
+        # 6. Also verify direct `python dsm_decompiler.py ... --trim` invocation (__main__ path)
+        import subprocess
+        out_cli = Path(td) / "demo_cli.dsm"
+        res = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parent.parent / "dsm_decompiler.py"),
+             str(in_dsm), str(out_cli), "--trim", "--strict"],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0 and out_cli.is_file(), res.stdout + res.stderr
+        assert "Dead procedures removed   : 4" in res.stdout, res.stdout
+
+    print("[PASS] Heuristic .DSM trimmer (empty stubs, DCE, dead vars/consts, call-pair factoring & s2m trim)")
+
+
 if __name__ == "__main__":
     test_enc_cipher()
     test_thumb2_encodings()
@@ -583,5 +731,6 @@ if __name__ == "__main__":
     test_snap2motion_quirk_warnings()
     test_dsm_decompiler_validation()
     test_split_merge_and_new_classes()
+    test_dsm_trimmer()
     test_real_snap2motion_files()
     print("\nALL TESTS PASSED!")

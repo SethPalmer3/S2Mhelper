@@ -6,6 +6,10 @@ import argparse
 from pathlib import Path
 from typing import Callable
 import re
+import sys
+
+if __name__ == "__main__":
+    sys.modules.setdefault("dsm_decompiler", sys.modules[__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -1213,6 +1217,23 @@ class DouloiProject:
         """Validate (and optionally auto-fix) DSM/JSON project structural & Douloi Pascal integrity."""
         return validate_project(self, auto_fix=auto_fix, strict_refs=strict_refs)
 
+    def trim(
+        self,
+        options: TrimOptions | None = None,
+        *,
+        measure_target: str | None = None,
+        compile_to_flash: bool = True,
+        snap_dir: str | Path = r"C:\Program Files (x86)\Snap2Motion",
+    ) -> TrimReport:
+        """Safely slim down unused stubs, dead code/variables, and repeated call patterns."""
+        return trim_project(
+            self,
+            options,
+            measure_target=measure_target,
+            compile_to_flash=compile_to_flash,
+            snap_dir=snap_dir,
+        )
+
     def dumps(
         self,
         line_ending: str = "\r\n",
@@ -1339,7 +1360,14 @@ def _restore_defined(data: dict) -> DefinedDataItem:
 
 
 
-# Re-export validation & split/merge workspace helpers for backwards compatibility
+# Re-export validation, workspace, & trimming helpers for backwards compatibility
+from dsm_tools.trimmer import (  # noqa: E402
+    CompiledSizeSnapshot,
+    TrimOptions,
+    TrimReport,
+    measure_compiled_size,
+    trim_project,
+)
 from dsm_tools.validator import (  # noqa: E402
     DSMValidationError,
     ValidationIssue,
@@ -1354,18 +1382,26 @@ from dsm_tools.workspace import (  # noqa: E402
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Convert, split/merge, and validate Douloi Snap2Motion .DSM projects"
+        description="Convert, split/merge, trim, and validate Douloi Snap2Motion .DSM projects"
     )
     parser.add_argument("input", type=Path, help="Input .dsm file, .json file, or split workspace directory")
     parser.add_argument("output", nargs="?", type=Path, help="Output .json file, .dsm file, or split workspace directory")
     parser.add_argument("--format", choices=("dsm", "json"), help="Explicit output format")
     parser.add_argument("--split", action="store_true", help="Split project into a Git-friendly folder (project.json + code/*.pas)")
     parser.add_argument("--merge", action="store_true", help="Merge a split workspace folder back into a .dsm (or .json) file")
+    parser.add_argument("--trim", action="store_true", help="Heuristically trim dead code, unused vars, empty stubs & repeated call pairs")
+    parser.add_argument("--aggressive", action="store_true", help="With --trim: also strip comments, dead constants, and all unreferenced empty stubs")
+    parser.add_argument("--strip-comments", action="store_true", help="With --trim: strip non-directive Pascal comments and blank lines")
+    parser.add_argument("--dry-run", action="store_true", help="With --trim: report what would be trimmed without writing output")
+    parser.add_argument("--keep", action="append", default=[], help="With --trim: symbol name to always keep (repeatable)")
+    parser.add_argument("--target", help="With --trim: measure before/after compiled Flash/SRAM/Data size for target (e.g. oem-2t-512)")
+    parser.add_argument("--flash", action="store_true", help="With --trim --target: measure with CompileToFlash enabled")
+    parser.add_argument("--verbose", action="store_true", help="With --trim: list every removed symbol and factored helper")
     parser.add_argument("--check", action="store_true", help="Validate only without writing an output file")
     parser.add_argument("--no-fix", action="store_true", help="Report auto-fixable issues as errors instead of fixing them")
     parser.add_argument("--no-validate", action="store_true", help="Skip format and Douloi Pascal validation")
     parser.add_argument("--strict", action="store_true", help="Treat dangling member references as hard errors")
-    parser.add_argument("--in-place", action="store_true", help="Allow writing repaired output back to the input file")
+    parser.add_argument("--in-place", action="store_true", help="Allow writing repaired/trimmed output back to the input file")
     args = parser.parse_args(argv)
 
     if args.split and args.merge:
@@ -1379,6 +1415,52 @@ def main(argv: list[str] | None = None) -> int:
         project = DouloiProject.load(args.input)
 
     auto_fix = not args.no_fix
+
+    if args.trim:
+        trim_opts = TrimOptions(
+            strip_comments=args.strip_comments,
+            aggressive=args.aggressive,
+            keep_symbols=set(args.keep or ()),
+        )
+        trim_rep = project.trim(
+            trim_opts,
+            measure_target=args.target,
+            compile_to_flash=args.flash,
+        )
+        print(trim_rep.format(verbose=args.verbose))
+        if args.dry_run:
+            return 0
+        default_out = (
+            args.input
+            if args.in_place and not args.input.is_dir()
+            else args.input.with_name(f"{args.input.stem}_trimmed.dsm")
+        )
+        out_path = args.output or default_out
+        if not args.in_place and not args.input.is_dir() and out_path.resolve() == args.input.resolve():
+            parser.error("Output must not overwrite the input (pass --in-place to overwrite)")
+        try:
+            if out_path.suffix.lower() == ".json" or args.format == "json":
+                vrep = project.dump_json(
+                    out_path,
+                    validate=(not args.no_validate),
+                    auto_fix=auto_fix,
+                    strict_refs=args.strict,
+                )
+            else:
+                vrep = project.dump(
+                    out_path,
+                    validate=(not args.no_validate),
+                    auto_fix=auto_fix,
+                    strict_refs=args.strict,
+                    verify_roundtrip=(not args.no_validate),
+                )
+        except DSMValidationError as exc:
+            print(str(exc))
+            return 1
+        if vrep is not None and vrep.issues:
+            print(vrep.format())
+        print(f"Wrote trimmed project -> {out_path}")
+        return 0
 
     if args.check:
         report = project.validate(auto_fix=auto_fix, strict_refs=args.strict)

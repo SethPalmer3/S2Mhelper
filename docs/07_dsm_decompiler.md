@@ -40,6 +40,9 @@ python s2m.py split project.dsm project_ws
 # Merge edited code/*.pas + project.json back into a validated .DSM:
 python s2m.py merge project_ws project_rebuilt.dsm
 
+# Heuristically trim dead code, unused vars, empty button stubs & repeated call pairs (with compiled size report):
+python s2m.py trim project.dsm project_slim.dsm --target oem-2t-512 --flash --verbose
+
 # One-command pre-flight verification (decompiler + Python compiler/quirks + real MotionLib32.dll + symcache):
 python s2m.py verify project.dsm --target oem-2t --strict --save-cache
 ```
@@ -59,7 +62,13 @@ python s2m.py verify project.dsm --target oem-2t --strict --save-cache
 | `--no-fix` | Disable auto-fixing: any issue that would normally be auto-repaired (`[FIXED]`) is instead reported as a hard `[ERROR]`. |
 | `--strict` | Promote dangling plate-member reference warnings (`DANGLING_MEMBER_REF`, such as referencing a deleted control) to hard `[ERROR]`s. |
 | `--no-validate` | Bypass validation and strict round-trip checking (escape hatch for raw debugging). |
-| `--in-place` | Allow overwriting `input` directly (useful for repairing a file in place). |
+| `--in-place` | Allow overwriting `input` directly (useful for repairing or trimming a file in place). |
+| `--trim` | Run the heuristic project trimmer (`dsm_tools/trimmer.py`): removes empty button `MouseDown`/`MouseUp` stubs, unreachable user procedures/functions (reachability BFS rooted at events, lifecycle hooks & graphical blocks), unreferenced user variables, factors repeated reader/advance call pairs into compact helpers, and simplifies `Delay(round(N))` → `Delay(N)`. |
+| `--aggressive` | With `--trim`: also removes unused `TUserConstant`s, strips non-directive comments & blank lines (preserving `{$...}` directives), lowers call-pair threshold to 4, and removes unreferenced empty `Click`/`EnterKeyPressed`/`DoubleClick` stubs. |
+| `--strip-comments` | With `--trim`: strip non-directive Pascal comments and blank lines while preserving `{$...}` directives. |
+| `--keep <name>` | With `--trim`: symbol name (or qualified `Main.Plate.Proc`) to always preserve (repeatable). |
+| `--target <profile>` / `--flash` | With `--trim`: compile before & after in memory to report exact Data RAM / SRAM Code / Flash Code bytes saved. |
+| `--dry-run` / `--verbose` | With `--trim`: preview savings without writing (`--dry-run`) or list every removed symbol and factored helper (`--verbose`). |
 
 ### Split / Merge Workspace Format (`--split` / `--merge`)
 
@@ -111,10 +120,14 @@ if not report.ok:
     raise dd.DSMValidationError(report)
 
 # 4. Save back to .DSM (validates, auto-fixes, and verifies strict round-trip parse)
-project.dump("loader_updated.dsm")
+project.dump("project_updated.dsm")
 
 # Or save to JSON
-project.dump_json("loader_updated.json")
+project.dump_json("project_updated.json")
+
+# 5. Trim unused stubs, dead procedures/variables & repeated call pairs
+trim_report = project.trim(measure_target="oem-2t-512", compile_to_flash=True)
+print(trim_report.format(verbose=True))
 ```
 
 ### Key `DouloiProject` Methods
