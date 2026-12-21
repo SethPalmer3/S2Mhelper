@@ -1,0 +1,539 @@
+"""Verification suite for the Python Snap2Motion & Douloi Pascal Compiler."""
+from __future__ import annotations
+import struct
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from douloi_compiler import (
+    DouloiCompiler,
+    decrypt_byte,
+    decrypt_enc_source,
+    encrypt_byte,
+    generate_project_pascal,
+)
+from douloi_compiler.arm_thumb2 import (
+    encode_b_narrow,
+    encode_bcc_narrow,
+    encode_bl,
+    encode_movt,
+    encode_movw,
+)
+
+SNAP_DIR = Path(r"C:\Program Files (x86)\Snap2Motion")
+
+
+def test_enc_cipher() -> None:
+    for idx in range(512):
+        b = idx & 0xFF
+        assert decrypt_byte(encrypt_byte(b, idx), idx) == b
+    enc_path = SNAP_DIR / "For_OEM-2T" / "Resources" / "Utility Programs" / "OEM2T_Responder.enc"
+    if enc_path.is_file():
+        dec = decrypt_enc_source(enc_path.read_text(encoding="latin-1"))
+        assert "Slave Software" in dec
+        assert "BinaryCommand" in dec
+    print("[PASS] .enc cipher roundtrip & OEM2T_Responder.enc decryption")
+
+
+def test_thumb2_encodings() -> None:
+    assert encode_movw(0, 0x1234) == struct.pack("<HH", 0xF241, 0x2034)
+    assert encode_movt(7, 0xABCD) == struct.pack("<HH", 0xF6CA, 0x37CD)
+    assert encode_b_narrow(8) == struct.pack("<H", 0xE004)
+    assert encode_bcc_narrow(0, 12) == struct.pack("<H", 0xD006)
+    assert encode_bl(0) == struct.pack("<HH", 0xF000, 0xF800)
+    print("[PASS] ARMv7E-M Thumb-2 bit-exact encodings")
+
+
+def test_language_features() -> None:
+    src = """
+const Scale = 10;
+type TPoint = record x, y: longint; end;
+type TCounter = object
+  Value: longint;
+  Step: integer;
+  procedure Init(v: longint; s: integer); forward;
+  function Next: longint; forward;
+  end;
+
+var g_counter: TCounter;
+var g_arr: array[1..5] of longint;
+var g_pt: TPoint;
+var g_flt: double;
+var g_str: string[31];
+var g_reg: longint; absolute $400FF010;
+
+procedure TCounter.Init(v: longint; s: integer);
+  begin
+  Value := v;
+  Step := s;
+  end;
+
+function TCounter.Next: longint;
+  begin
+  Value := Value + Step;
+  Next := Value;
+  end;
+
+procedure RunTest;
+  var i: longint;
+  var acc: longint;
+  var ok: boolean;
+  begin
+  g_counter.Init(100, 5);
+  acc := 0;
+  for i := 1 to 5 do
+    begin
+    g_arr[i] := g_counter.Next * Scale;
+    acc += g_arr[i];
+    end;
+  loop 3 do
+    acc++;
+  g_flt := sqrt(abs(acc / 2.5));
+  ok := (acc > 0) and (not false);
+  if ok then
+    g_pt.x := round(g_flt)
+  else
+    g_pt.x := 0;
+  try
+    begin
+    g_str := "Hello";
+    g_reg := acc;
+    end
+  recover
+    acc := EscapeCode;
+  end;
+"""
+    comp = DouloiCompiler(target="cub")
+    comp.compile_source(src, "unit_test.pas")
+    res = comp.finalize()
+    assert res.sram_code_used > 100
+    assert res.data_used > 40
+    assert "RunTest" in res.symbol_tree
+    assert "TCounter.Init" in res.assembly_listing
+    assert "TCounter.Next" in res.assembly_listing
+    assert "DoubleSqrtInternal" in res.assembly_listing
+    assert "StringCopy" in res.assembly_listing
+    assert "PushRecoverHandlerInternal" in res.assembly_listing
+    print(f"[PASS] Full Douloi Pascal feature test (code={res.sram_code_used}B, data={res.data_used}B)")
+
+
+def test_real_snap2motion_files() -> None:
+    if not SNAP_DIR.is_dir():
+        print("[SKIP] Snap2Motion directory not found")
+        return
+
+    cases = [
+        ("For_Cub/standard.inc", "cub", False),
+        ("For_OEM-2T/standard.inc", "oem-2t-512", True),
+        ("For_IMC/standard.inc", "imc", False),
+        ("For_MMC/standard.inc", "mmc", False),
+        ("For_MAC/standard.inc", "cub", False),
+    ]
+    for rel, tgt, flash in cases:
+        p = SNAP_DIR / rel
+        comp = DouloiCompiler(target=tgt, search_dirs=[p.parent])
+        prof = comp.profile
+        pre = f"const {prof.controller_const}={prof.controller_const_val};\n"
+        if flash:
+            pre = "var CompileToFlash:boolean;\n" + pre
+        comp.compile_source(pre, "<preamble>")
+        comp.compile_file(p)
+        res = comp.finalize()
+        assert res.sram_code_used > 5000
+        print(f"[PASS] {rel} ({tgt}, flash={flash}): sram={res.sram_code_used}B flash={res.flash_code_used}B data={res.data_used}B")
+
+    # End-to-end DSM project test using dsm_decompiler.py
+    sys.path.insert(0, str(SNAP_DIR))
+    import dsm_decompiler
+    for dsm_rel in (
+        "For_Cub/Resources/Examples/Blocks/LED Chase.dsm",
+        "For_Cub/Resources/Software Packages/Green LED.dsm",
+        "For_Cub/Resources/Software Packages/Red LED.dsm",
+    ):
+        proj = dsm_decompiler.DouloiProject.load(SNAP_DIR / dsm_rel)
+        gen = generate_project_pascal(proj, target="cub")
+        comp = DouloiCompiler(target="cub", search_dirs=[SNAP_DIR / "For_Cub"])
+        comp.compile_source(gen.standard_aut, "standard.aut")
+        comp.compile_source(gen.source_aut, "source.aut")
+        res = comp.finalize()
+        assert res.sram_code_used > 15000
+        print(f"[PASS] DSM end-to-end {Path(dsm_rel).name}: sram={res.sram_code_used}B data={res.data_used}B labels={len(res.label_addresses)}")
+
+
+def test_snap2motion_quirk_warnings() -> None:
+    """Verify Snap2Motion / MotionLib32.dll ARM quirk warnings fire accurately without false positives."""
+    # 1. Positive triggers: all 6 quirk warnings
+    quirky_src = """
+    type TItem = object
+      Val: longint;
+      procedure Ping;
+        begin
+        Val := Val + 1;
+        end;
+      end;
+
+    type TBoolArr = array[0..4] of boolean;
+
+    type TContainer = object
+      Slots: array[0..4] of TItem;
+      Nums: array[0..4] of longint;
+      procedure Update(Idx: longint);
+        begin
+        Nums[Idx] := 1;
+        Slots[Idx].Ping;
+        Nums[9] := 2;
+        end;
+      end;
+
+    var AnonArr: array[0..4] of boolean;
+    var NamedArr: TBoolArr;
+    var BadDouble: double;
+
+    procedure TakesNamedVarArr(var A: TBoolArr);
+      begin
+      A[0] := true;
+      end;
+
+    procedure TakesLongVar(var X: longint);
+      begin
+      X := 1;
+      end;
+
+    function ReturnsStr: string;
+      begin
+      end;
+
+    procedure BadIsr(X: longint); interrupt;
+      begin
+      end;
+
+    procedure Caller;
+      begin
+      TakesNamedVarArr(AnonArr);
+      TakesNamedVarArr(NamedArr);
+      TakesLongVar(BadDouble);
+      end;
+    """
+    comp = DouloiCompiler(target="oem-2t")
+    comp.compile_source(quirky_src, "quirks.pas")
+    res = comp.finalize()
+    joined = "\n".join(res.warnings)
+    assert "Error 31034" in joined, f"Missing Error 31034 warning: {res.warnings}"
+    assert "Unexpected Area" in joined, f"Missing Unexpected Area warning: {res.warnings}"
+    assert "outside declared bounds [0..4]" in joined, f"Missing bounds warning: {res.warnings}"
+    assert "strict type-identity check" in joined, f"Missing VAR array identity warning: {res.warnings}"
+    assert "returns a string" in joined, f"Missing string return warning: {res.warnings}"
+    assert "Interrupt handler" in joined, f"Missing interrupt handler warning: {res.warnings}"
+    assert "triggers type mismatch" in joined, f"Missing scalar VAR mismatch warning: {res.warnings}"
+    # Matching named VAR array (`NamedArr`) must NOT trigger a second strict-identity warning
+    assert sum(1 for w in res.warnings if "strict type-identity check" in w) == 1
+
+    # 2. Negative checks: singleton plate arrays & built-in Axis[i] must produce ZERO quirk warnings
+    clean_src = """
+    type TBoolArr = array[0..4] of boolean;
+    var NamedArr: TBoolArr;
+    var Plate: object
+      Buf: array[0..4] of longint;
+      procedure Fill(Idx: longint);
+        begin
+        Buf[Idx] := 42;
+        Axis[Idx].SetMotor(off);
+        end;
+      end;
+    procedure TakesNamed(var A: TBoolArr);
+      begin
+      A[0] := false;
+      end;
+    procedure Run;
+      begin
+      Plate.Fill(1);
+      TakesNamed(NamedArr);
+      end;
+    """
+    comp2 = DouloiCompiler(target="oem-2t")
+    comp2.compile_source(clean_src, "clean.pas")
+    res2 = comp2.finalize()
+    quirk_warns = [w for w in res2.warnings if "[Snap2Motion quirk]" in w]
+    assert not quirk_warns, f"Unexpected false-positive quirk warnings: {quirk_warns}"
+    print(f"[PASS] Snap2Motion quirk warnings ({len(res.warnings)} expected, 0 false positives)")
+
+
+def test_dsm_decompiler_validation():
+    """Verify dsm_decompiler.py format + Douloi Pascal validator, auto-fixer, and JSON<->DSM roundtrip."""
+    import tempfile
+    import dsm_decompiler as dd
+
+    base_ctrl = dict(
+        reference=0,
+        reference_suffix=" {reference}",
+        bg_color=-16777211,
+        font_name="Tahoma",
+        font_flag=1,
+        font_color=-16777208,
+        font_size=8,
+        extra_int=0,
+        procedures=[],
+        block_stream=[dd.BlockGap(values=["0"])],       # Broken: '0' instead of 'nil'
+        diagnostic_marker="bad marker",                  # Broken: missing '  diagnostic marker'
+    )
+    btn = dd.ControlButton(
+        class_name="TControlButton",
+        name="Btn1",
+        top_left=(10, 10),
+        bottom_right=(100, 40),
+        caption="Go",
+        **base_ctrl,
+    )
+    stale_proc = dd.UserCodeBlock(
+        class_name="TUserProcedure",
+        reference=0,
+        reference_suffix="",                             # Broken: missing {reference}
+        pre_flag=True,
+        source_code="procedure Do_Work;\r\n  begin\r\n  end;",
+        post_flag=True,
+        type_code_block="function",                      # Stale metadata
+        defined_name="OldName",                          # Stale metadata
+    )
+    main_plate = dd.ControlPlate(
+        class_name="TControlPlate",
+        name="Main",
+        top_left=(0, 0),
+        bottom_right=(300, 200),
+        title="Main",
+        children=[btn],
+        defined_data=[stale_proc],
+        declared_child_count=5,                          # Broken: 5 != 1 (would cause NextStorableInFile crash!)
+        **{**base_ctrl, "block_stream": []},             # Broken: empty block_stream
+    )
+    proj = dd.DouloiProject(
+        header="Douloi Block Program",
+        version="Version 1.41",
+        axis_groups=[],
+        named_ios=[],
+        controls=[main_plate],
+        footer=dd.ProjectFooter(2, 1000, False, 99, [], 1, ""),  # Broken: num_defines=99 != 0
+    )
+
+    # 1. With auto_fix=False, all auto-fixable issues must be reported as errors with How-to-fix hints
+    rep_nofix = proj.validate(auto_fix=False)
+    err_codes = {e.code for e in rep_nofix.errors}
+    assert "CHILD_COUNT_MISMATCH" in err_codes
+    assert "INVALID_BLOCK_GAP" in err_codes
+    assert "EMPTY_BLOCK_STREAM" in err_codes
+    assert "INVALID_DIAGNOSTIC_MARKER" in err_codes
+    assert "FOOTER_DEFINE_COUNT_MISMATCH" in err_codes
+    assert "CR_IN_SOURCE_CODE" in err_codes
+    assert "DEFINED_NAME_MISMATCH" in err_codes
+    assert all(e.hint for e in rep_nofix.errors)
+
+    # 2. With auto_fix=True, dump() repairs everything and passes strict roundtrip parse
+    with tempfile.TemporaryDirectory() as td:
+        out_dsm = Path(td) / "repaired.dsm"
+        rep_fix = proj.dump(out_dsm, validate=True, auto_fix=True, verify_roundtrip=True)
+        assert rep_fix is not None and rep_fix.ok
+        assert len(rep_fix.fixed) >= 7
+        reloaded = dd.DouloiProject.load(out_dsm, strict=True)
+        assert reloaded.controls[0].declared_child_count == 1
+        assert reloaded.controls[0].children[0].block_stream[0].values == ["nil"]
+        assert reloaded.controls[0].defined_data[0].defined_name == "Do_Work"
+
+    # 3. Unfixable hard errors: orphan forward, param mismatch, unbalanced begin, duplicate control, dangling ref, string quirk
+    bad_blocks = [
+        dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure OrphanFwd; forward;", True),
+        dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure BadSig(a: longint); forward;", True),
+        dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure BadSig(a: longint; b: longint);\n  begin\n  end;", True),
+        dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure Unclosed(s: string[40]);\n  begin\n  Main.DeletedEditor.Clear;", True),
+    ]
+    bad_plate = dd.ControlPlate(
+        class_name="TControlPlate",
+        name="Main",
+        top_left=(0, 0),
+        bottom_right=(300, 200),
+        title="Main",
+        children=[
+            dd.ControlButton("TControlButton", 0, " {reference}", "DupBtn", (0, 0), (50, 20), 0, "Tahoma", 1, 0, 8, 0, [], [dd.BlockGap(["nil"])], "0 0  diagnostic marker", "A", False),
+            dd.ControlButton("TControlButton", 0, " {reference}", "DupBtn", (60, 0), (110, 20), 0, "Tahoma", 1, 0, 8, 0, [], [dd.BlockGap(["nil"])], "0 0  diagnostic marker", "B", False),
+        ],
+        defined_data=bad_blocks,
+        declared_child_count=2,
+        reference=0, reference_suffix=" {reference}", bg_color=-16777211, font_name="Tahoma",
+        font_flag=1, font_color=0, font_size=8, extra_int=0, procedures=[],
+        block_stream=[dd.BlockGap(["nil"])], diagnostic_marker="0 0  diagnostic marker",
+    )
+    bad_proj = dd.DouloiProject(
+        header="Douloi Block Program",
+        version="Version 1.41",
+        axis_groups=[dd.AxisGroup(0, " {reference}", "BadAx", [1, 2], 1.0, 1.0, 1.0, False, 1.0, 0, False)],
+        named_ios=[],
+        controls=[bad_plate],
+        footer=dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+    )
+    bad_rep = bad_proj.validate(auto_fix=True, strict_refs=True)
+    bad_codes = {e.code for e in bad_rep.errors}
+    warn_codes = {w.code for w in bad_rep.warnings}
+    assert "ORPHAN_FORWARD_DECL" in bad_codes
+    assert "FORWARD_PARAM_MISMATCH" in bad_codes
+    assert "UNCLOSED_BLOCK" in bad_codes
+    assert "DUPLICATE_CHILD_CONTROL" in bad_codes
+    assert "INVALID_AXIS_PARAMS" in bad_codes
+    assert "DANGLING_MEMBER_REF" in bad_codes
+    assert "SNAP_STRING_PARAM_QUIRK" in warn_codes
+    try:
+        bad_proj.dumps(validate=True)
+        assert False, "Expected DSMValidationError on unfixable project"
+    except dd.DSMValidationError as exc:
+        assert "How to fix:" in str(exc)
+
+    # 4. Multi-plate synthetic JSON <-> DSM roundtrip with auto-fixed child count
+    with tempfile.TemporaryDirectory(prefix="s2m_rt_") as td:
+        j_path = Path(td) / "demo.json"
+        d_path = Path(td) / "demo_rt.dsm"
+        child_btn = dd.ControlButton(
+            "TControlButton", 0, " {reference}", "UnusedBtn",
+            (10, 10), (90, 40), -16777211, "Tahoma", 1, -16777208, 8, 0,
+            [], [dd.BlockGap(["nil"])], "0 0  diagnostic marker", "Unused", False,
+        )
+        sub_plate = dd.ControlPlate(
+            class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+            name="SubPlate", top_left=(10, 50), bottom_right=(210, 180),
+            bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+            font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+            diagnostic_marker="0 0  diagnostic marker", title="Sub",
+            children=[], declared_child_count=0,
+            defined_data=[
+                dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure Ping;\n  begin\n  end;", True, "procedure", "Ping"),
+            ],
+        )
+        demo_main = dd.ControlPlate(
+            class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+            name="Main", top_left=(0, 0), bottom_right=(400, 300),
+            bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+            font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+            diagnostic_marker="0 0  diagnostic marker", title="Main",
+            children=[sub_plate, child_btn], declared_child_count=2,
+            defined_data=[],
+        )
+        demo_proj = dd.DouloiProject(
+            header="Douloi Block Program", version="Version 1.41",
+            axis_groups=[], named_ios=[], controls=[demo_main],
+            footer=dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+        )
+        demo_proj.dump_json(j_path, validate=True, auto_fix=False)
+        lp2 = dd.DouloiProject.load_json(j_path)
+        # Simulate deleting an unused control from JSON without updating declared_child_count
+        lp2.controls[0].children.pop()
+        rep_rt = lp2.dump(d_path, validate=True, auto_fix=True, verify_roundtrip=True)
+        assert rep_rt is not None and any(f.code == "CHILD_COUNT_MISMATCH" for f in rep_rt.fixed)
+        reloaded_rt = dd.DouloiProject.load(d_path, strict=True)
+        assert reloaded_rt.controls[0].declared_child_count == len(reloaded_rt.controls[0].children)
+
+    print("[PASS] DSM decompiler validator, auto-fixer & JSON<->DSM roundtrip checks")
+
+
+def test_split_merge_and_new_classes() -> None:
+    """Test TBlock_OnEvent, TBitmapPart, --split/--merge workspace editing, verify_project.py & s2m CLI."""
+    import tempfile
+    import dsm_decompiler as dd
+    import s2m
+    from verify_project import verify_project
+
+    examples = [
+        SNAP_DIR / "For_Cub" / "Resources" / "Examples" / "Blocks" / "Button Joystick of One Motor using Block OnEvents.DSM",
+        SNAP_DIR / "For_Cub" / "Resources" / "Examples" / "Blocks" / "Horizontal On-Screen Joystick.DSM",
+    ]
+    for ex in examples:
+        if not ex.is_file():
+            continue
+        raw = ex.read_bytes()
+        proj = dd.DouloiProject.load(ex, strict=True)
+        rep = proj.validate(auto_fix=False)
+        assert rep.ok, f"Validation failed on {ex.name}: {rep.format()}"
+        dumped = proj.dumps(validate=False, verify_roundtrip=True).encode("latin-1")
+        assert raw == dumped, f"Byte-exact roundtrip mismatch on {ex.name}"
+        proj_json = dd.DouloiProject.from_json(proj.to_json())
+        assert proj_json.dumps(validate=False, verify_roundtrip=True).encode("latin-1") == raw
+
+    # Split / edit .pas / merge roundtrip + verify_project + s2m CLI on a self-contained multi-plate .DSM
+    with tempfile.TemporaryDirectory(prefix="s2m_ws_") as td:
+        tmp = Path(td)
+        dsm_in = tmp / "sample_app.dsm"
+        ws = tmp / "sample_ws"
+        merged_dsm = tmp / "sample_merged.dsm"
+        edited_dsm = tmp / "sample_edited.dsm"
+
+        sub = dd.ControlPlate(
+            class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+            name="MotorPanel", top_left=(10, 10), bottom_right=(260, 180),
+            bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+            font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+            diagnostic_marker="0 0  diagnostic marker", title="Motor Panel",
+            children=[
+                dd.ControlButton(
+                    "TControlButton", 0, " {reference}", "GoBtn",
+                    (20, 20), (120, 55), -16777211, "Tahoma", 1, -16777208, 8, 0,
+                    [dd.UserCodeBlock("TUserProcedure", 0, " {reference}", False, "procedure Click;\n  begin\n  Main.MotorPanel.StepOnce;\n  end;", True, "procedure", "Click")],
+                    [dd.BlockGap(["nil"])], "0 0  diagnostic marker", "Go", False,
+                ),
+            ],
+            declared_child_count=1,
+            defined_data=[
+                dd.UserVariable("TUserVariable", 0, " {reference}", True, "StepCount", "longint", False, "0", 1, 0),
+                dd.UserCodeBlock("TUserProcedure", 0, " {reference}", True, "procedure StepOnce;\n  begin\n  StepCount := StepCount + 1;\n  end;", True, "procedure", "StepOnce"),
+            ],
+        )
+        root_plate = dd.ControlPlate(
+            class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+            name="Main", top_left=(0, 0), bottom_right=(320, 240),
+            bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=-16777208,
+            font_size=8, extra_int=0,
+            procedures=[
+                dd.UserCodeBlock("TUserProcedure", 0, " {reference}", False, "procedure Setup;\n  begin\n  end;", True, "procedure", "Setup"),
+            ],
+            block_stream=[dd.BlockGap(["nil"])],
+            diagnostic_marker="0 0  diagnostic marker", title="Main",
+            children=[sub], declared_child_count=1, defined_data=[],
+        )
+        sample_proj = dd.DouloiProject(
+            header="Douloi Block Program", version="Version 1.41",
+            axis_groups=[], named_ios=[], controls=[root_plate],
+            footer=dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+        )
+        sample_proj.dump(dsm_in, validate=True, auto_fix=False, verify_roundtrip=True)
+        orig_bytes = dsm_in.read_bytes()
+
+        # Test unified s2m CLI: split -> check -> merge
+        assert s2m.main(["split", str(dsm_in), str(ws)]) == 0
+        assert (ws / "project.json").is_file()
+        assert (ws / "code" / "Main.MotorPanel.pas").is_file()
+        assert s2m.main(["check", str(ws), "--strict"]) == 0
+        assert s2m.main(["merge", str(ws), str(merged_dsm)]) == 0
+        assert merged_dsm.read_bytes() == orig_bytes
+
+        # Edit a .pas file, merge back, and verify the edited code persisted & passes strict checks
+        panel_pas = ws / "code" / "Main.MotorPanel.pas"
+        txt = panel_pas.read_text(encoding="utf-8")
+        panel_pas.write_text(txt.replace("StepCount + 1;", "StepCount + 2; {edited}"), encoding="utf-8")
+        assert s2m.main(["merge", str(ws), str(edited_dsm), "--strict"]) == 0
+        assert b"{edited}" in edited_dsm.read_bytes()
+
+        # Pre-flight verify_project() on both .dsm and split workspace directory
+        ok_dsm, stages_dsm = verify_project(dsm_in, target="cub", strict=True, skip_dll=True)
+        assert ok_dsm and all(s.status in ("PASS", "SKIP") for s in stages_dsm)
+        ok_ws, stages_ws = verify_project(ws, target="cub", strict=True, skip_dll=True)
+        assert ok_ws and all(s.status in ("PASS", "SKIP") for s in stages_ws)
+
+    print("[PASS] TBlock_OnEvent, TBitmapPart, --split/--merge workspace, verify_project & s2m CLI")
+
+
+if __name__ == "__main__":
+    test_enc_cipher()
+    test_thumb2_encodings()
+    test_language_features()
+    test_snap2motion_quirk_warnings()
+    test_dsm_decompiler_validation()
+    test_split_merge_and_new_classes()
+    test_real_snap2motion_files()
+    print("\nALL TESTS PASSED!")
