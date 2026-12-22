@@ -924,9 +924,11 @@ def _pass_factor_call_pairs_and_simplify(
                         pre_flag=True,
                         source_code=(
                             f"function {helper_name}:{ret_type};\n"
+                            f"  var _v:{ret_type};\n"
                             f"  begin\n"
-                            f"  {helper_name}:={fn_raw}({arg_raw});\n"
+                            f"  _v:={fn_raw}({arg_raw});\n"
                             f"  {next_raw}({next_arg_raw});\n"
+                            f"  {helper_name}:=_v;\n"
                             f"  end;"
                         ),
                         post_flag=True,
