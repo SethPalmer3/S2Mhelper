@@ -438,6 +438,7 @@ def validate_project(
 
     # 2. AxisGroups
     seen_axes: set[str] = set()
+    seen_axis_slots: dict[tuple[int, int], str] = {}
     for idx, ag in enumerate(project.axis_groups):
         loc = f"axis_groups[{idx}] ({ag.name or '<unnamed>'})"
         if not ag.name or not _PASCAL_IDENT_RE.match(ag.name):
@@ -461,6 +462,17 @@ def validate_project(
                 f"AxisGroup.int_params has {len(ag.int_params)} item(s); Snap2Motion requires exactly 8 integers.",
                 "Pad or trim int_params to exactly 8 integers (e.g. [1, 0, 1, 0, 0, 0, 0, 0]).",
             )
+        elif ag.int_params[0] == 1:
+            slot = (ag.int_params[1], ag.int_params[2])
+            if slot in seen_axis_slots:
+                report.add(
+                    "warning", "AXIS_GROUP_COLLISION", loc,
+                    f"AxisGroup {ag.name!r} and {seen_axis_slots[slot]!r} both map to controller node "
+                    f"{slot[0]}, axis {slot[1]} (the later axis overwrites CountsPerUserUnit/Speed/Accel in AutostartAll).",
+                    "Set int_params[1] (GroupType) to the proper Responder node number (1..15) or assign a distinct axis index.",
+                )
+            else:
+                seen_axis_slots[slot] = ag.name or loc
         if "{reference}" not in (ag.reference_suffix or ""):
             _fix_or_err(
                 "BAD_REFERENCE_SUFFIX", loc,
@@ -493,6 +505,12 @@ def validate_project(
                 "error", "INVALID_IO_TYPE", loc,
                 f"NamedIO.io_type is {io.io_type!r}, expected 1..9.",
                 "Use 1=DigitalInput, 2=DigitalOutput, 3=AnalogInput, 4=AnalogOutput, 5..9=Persistent.",
+            )
+        elif io.io_type in (1, 2, 3, 4) and io.channel == 0:
+            report.add(
+                "warning", "UNMAPPED_NAMED_IO", loc,
+                f"Physical I/O {io.name!r} has channel=0 (unmapped/virtual — will not read sensors or drive outputs on hardware).",
+                "Assign the controller (param_1: 16=Master, 1..15=Responder) and a non-zero channel.",
             )
         if "{reference}" not in (io.reference_suffix or ""):
             _fix_or_err(

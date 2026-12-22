@@ -42,23 +42,55 @@ A `.DSM` file is strictly sequential from line 1 to EOF. Every repeating section
 
 ## 3. Axis Groups (`TAxisGroup`)
 
-Each `TAxisGroup` occupies **18 lines** and defines a logical motion axis (or multi-axis coordinated group) declared as a global variable in `source.aut` (`var <name>: T<n>Axis;`) and initialized inside `AutostartAll` and shut down inside `SoftwareStop`.
+Each `TAxisGroup` occupies **18 lines** and defines a logical motion axis (or multi-axis coordinated group) declared as a global variable in `source.aut` (`var <name>: T<n>Axis;` for local Master axes, or `var <name>: TDistributedT<n>Axis;` for distributed Responder axes) and initialized inside `AutostartAll` and shut down inside `SoftwareStop`.
+
+Binary verification against `Snap2Motion.exe` (`TAxisGroup.Store @ 0x2534e8`, `Autostart @ 0x253b60`, `VarDecl @ 0x2543d0`, RTTI `@ 0x252f80`) established that `int_params[1]` (Delphi field `+0x10` = `GroupType`) selects the local Master vs. distributed Responder controller node:
 
 | Offset | Example Line | Field Name | Type | Meaning & Effect on Project |
 | :---: | :--- | :--- | :--- | :--- |
 | +0 | `TAxisGroup` | *(class tag)* | literal | Record class identifier. |
 | +1 | `0 {reference}` | `reference`, `reference_suffix` | `int` + suffix | Internal object reference ID. |
-| +2 | `Elevator` | `name` | `str` | Global Douloi Pascal variable name (`var Elevator: T1Axis;`). Must be a valid unique Pascal identifier. |
-| +3 | `1` | `int_params[0]` | `int` | **Number of axes** in this group (`1`–`6`). Selects the Pascal type `T1Axis` .. `T6Axis`. |
-| +4 | `0` | `int_params[1]` | `int` | **Controller/node selector** (`0` = local master controller, `1..15` = distributed responder node). |
-| +5..+10 | `1`, `0`, `0`, `0`, `0`, `0` | `int_params[2..7]` | 6 × `int` | **Hardware axis channel indices** (1-based: `1`=`Axis[1]`/`XAxis`, `2`=`Axis[2]`/`YAxis`, …, up to 6 axes for `T6Axis`; unused slots are `0`). Generates `Name.Init(Axis[idx]);` in `AutostartAll`. |
+| +2 | `Elevator` | `name` | `str` | Global Douloi Pascal variable name (`T<n>Axis` when `int_params[1] = 0`, `TDistributedT<n>Axis` when `1 <= int_params[1] <= 15`). Must be a valid unique Pascal identifier. |
+| +3 | `1` | `int_params[0]` | `int` | **Number of axes** in this group (`1`–`6`). Selects `T<n>Axis` (local) or `TDistributedT<n>Axis` (remote). |
+| +4 | `0` | `int_params[1]` | `int` | **Controller / Responder Node Number (`GroupType`, `+0x10`)**: `0` = local Master controller; `1..15` = distributed Responder node `N` (automatically declares `var Responder<N>: TDistributedController;` once per unique node across `axis_groups` and `named_ios`). |
+| +5..+10 | `1`, `0`, `0`, `0`, `0`, `0` | `int_params[2..7]` | 6 × `int` | **Hardware axis channel indices** on that controller node (1-based: `1`=`Axis[1]`/`XAxis`, `2`=`Axis[2]`/`YAxis` on OEM-2T, up to 6 axes for `T6Axis`; unused slots are `0`). Local axes emit `Name.Init(Axis[idx]);`; distributed axes emit `Responder<N>.Initialize(<N>);` and `Name.Initialize(Responder<N>, idx);`. |
 | +11 | ` 1.00000000000000E+0001` | `default_speed` | `float` | Default slew velocity in user units/sec. Emits `Name.SetSpeed(...);` in `AutostartAll`. |
 | +12 | ` 7.50000000000000E+0001` | `default_accel` | `float` | Default acceleration in user units/sec². Emits `Name.SetAccel(...);` in `AutostartAll`. |
 | +13 | ` 7.50000000000000E+0001` | `default_decel` | `float` | Default deceleration in user units/sec². Emits `Name.SetDecel(...);` in `AutostartAll`. |
 | +14 | `FALSE` | `invert_coords` | `bool` | Reverses positive/negative direction sign. Emits `Name.SetCoordinateInversion(TRUE/FALSE);`. |
 | +15 | ` 5.12000000000000E+0004` | `counts_per_unit` | `float` | Encoder/step counts per user unit (mm, rev, deg). Emits `Name.SetCountsPerUserUnit(...);`. |
-| +16 | `256` | `micro_steps_per_step` | `int` | Stepper driver microstepping resolution (e.g., `256`). When nonzero, emits `SetMicrostepsPerStep(Name, 256);`. |
+| +16 | `256` | `micro_steps_per_step` | `int` | Stepper driver microstepping resolution (e.g., `256`). When nonzero, local axes emit the free procedure `SetMicrostepsPerStep(Name, 256);`, while distributed axes (`1 <= int_params[1] <= 15`) emit the method `Name.SetMicrostepsPerStep(256);`. |
 | +17 | `FALSE` | `flag_2` | `bool` | Auxiliary axis flag (preserved verbatim on round-trip). |
+
+### Local vs. Distributed `TAxisGroup` Codegen & Collision Pitfall
+
+```pascal
+{ Local Master axis: int_params = [1, 0, 1, 0, 0, 0, 0, 0] }
+var Elevator:T1Axis;
+{ In AutostartAll: }
+  Elevator.Init(Axis[1]);
+  Elevator.SetCountsPerUserUnit(51200);
+  SetMicrostepsPerStep(Elevator,256);
+  Elevator.SetSpeed(10);
+  Elevator.SetAccel(75);
+  Elevator.SetDecel(75);
+  Elevator.SetCoordinateInversion(FALSE);
+
+{ Distributed Responder axis: int_params = [1, 1, 1, 0, 0, 0, 0, 0] }
+var Responder1:TDistributedController;
+var RemoteAxis:TDistributedT1Axis;
+{ In AutostartAll: }
+  Responder1.Initialize(1);
+  RemoteAxis.Initialize(Responder1,1);
+  RemoteAxis.SetCountsPerUserUnit(4000);
+  RemoteAxis.SetMicrostepsPerStep(256);
+  RemoteAxis.SetSpeed(100);
+  RemoteAxis.SetAccel(1000);
+  RemoteAxis.SetDecel(1000);
+  RemoteAxis.SetCoordinateInversion(FALSE);
+```
+
+**Hardware Collision Pitfall**: If multiple single-axis `TAxisGroup`s share the same `(int_params[1], int_params[2])` slot — for example, if remote Responder axes are accidentally left at `int_params[1] = 0` — every axis collides on local Master `Axis[1..2]`. Later entries in `AutostartAll` silently overwrite earlier entries' `CountsPerUserUnit`, `Speed`, `Accel`, and `Decel` on the same physical axis, which can trigger OEM-2T runtime **Escape Code `31` (`ParameterOutOfRange`)** whenever `speed * counts_per_unit` exceeds the 2.0 MHz maximum step rate. The validator flags duplicate `(node, axis_index)` assignments with the `AXIS_GROUP_COLLISION` warning.
 
 ---
 
@@ -71,9 +103,9 @@ Each `TNamedIO` occupies **8 lines** and declares a global digital/analog I/O ch
 | +0 | `TNamedIO` | *(class tag)* | literal | Record class identifier. |
 | +1 | `0 {reference}` | `reference`, `reference_suffix` | `int` + suffix | Internal reference ID. |
 | +2 | `SourceVacuumSensor` | `name` | `str` | Global Douloi Pascal variable name. |
-| +3 | `3` | `param_1` | `int` | **Network node / bank**: `0` = local master controller; `1..15` = distributed responder node (automatically generates `var Responder<N>: TDistributedController;` and uses `TDistributed*` I/O classes); `16+` = expansion I/O bank index. |
+| +3 | `3` | `param_1` | `int` | **Network node / module**: `16` (`$10`) = local Master controller physical I/O (`TDigital*` / `TAnalog*`); `1..15` = distributed Responder node `N` (automatically declares `var Responder<N>: TDistributedController;`, uses `TDistributed*` classes, and passes `Responder<N>.NodeNumber` as the first argument to `.Initialize(...)`); `0` with `channel = 0` = unmapped/virtual software I/O (never reads real pins or drives physical outputs — flagged by the validator as `UNMAPPED_NAMED_IO` for `io_type` `1..4`). |
 | +4 | `1` | `io_type` | `int` (`1..9`) | Selects the Douloi Pascal type (see table below). |
-| +5 | `1` | `channel` | `int` | Hardware I/O bit/channel number passed to `Name.Initialize(...)`. |
+| +5 | `1` | `channel` | `int` | Hardware I/O bit/channel number passed to `Name.Initialize(...)`. Channel `0` on physical `io_type` `1..4` triggers an `UNMAPPED_NAMED_IO` validator warning. |
 | +6 | `TRUE` | `inverted` | `bool` | Active-low polarity inversion passed as the final boolean to `TDigitalInput`/`TDigitalOutput.Initialize(..., TRUE/FALSE)`. |
 | +7 | `0   {persistent index}` | `persistent_index`, `persistent_suffix` | `int` + suffix | Non-volatile storage slot index passed to `Name.Initialize(idx)` when `io_type` is `5..9`. |
 
@@ -81,10 +113,10 @@ Each `TNamedIO` occupies **8 lines** and declares a global digital/analog I/O ch
 
 | `io_type` | Local (`param_1 == 0` or `>= 16`) | Distributed (`1 <= param_1 <= 15`) | `AutostartAll` Initialization |
 | :---: | :--- | :--- | :--- |
-| `1` | `TDigitalInput` | `TDistributedDigitalInput` | `Name.Initialize(node_or_bank, channel, inverted);` |
-| `2` | `TDigitalOutput` | `TDistributedDigitalOutput` | `Name.Initialize(node_or_bank, channel, inverted);` |
-| `3` | `TAnalogInput` | `TDistributedAnalogInput` | `Name.Initialize(node_or_bank, channel);` |
-| `4` | `TAnalogOutput` | `TDistributedAnalogOutput` | `Name.Initialize(node_or_bank, channel);` |
+| `1` | `TDigitalInput` | `TDistributedDigitalInput` | Local: `Name.Initialize(param_1, channel, inverted);`<br>Distributed: `Name.Initialize(Responder<N>.NodeNumber, channel, inverted);` |
+| `2` | `TDigitalOutput` | `TDistributedDigitalOutput` | Local: `Name.Initialize(param_1, channel, inverted);`<br>Distributed: `Name.Initialize(Responder<N>.NodeNumber, channel, inverted);` |
+| `3` | `TAnalogInput` | `TDistributedAnalogInput` | Local: `Name.Initialize(param_1, channel);`<br>Distributed: `Name.Initialize(Responder<N>.NodeNumber, channel);` |
+| `4` | `TAnalogOutput` | `TDistributedAnalogOutput` | Local: `Name.Initialize(param_1, channel);`<br>Distributed: `Name.Initialize(Responder<N>.NodeNumber, channel);` |
 | `5` | `TPersistentBoolean` | *(local only)* | `Name.Initialize(persistent_index);` |
 | `6` | `TPersistentInteger` | *(local only)* | `Name.Initialize(persistent_index);` |
 | `7` | `TPersistentLongint` | *(local only)* | `Name.Initialize(persistent_index);` |
@@ -205,7 +237,7 @@ Items in `TControlPlate.defined_data` are emitted inside the plate's `Object(TPl
 | +5 | `FALSE` | `flag_2` | `bool` | **`IsArray` flag**: `FALSE` = scalar variable (`var Name: Type;`); `TRUE` = 1D array (`var Name: array[param_1..initial_value] of Type;`). |
 | +6 | `10` | `initial_value` | `str` | **Array upper bound** when `flag_2 == TRUE` (can be an integer like `"24"` or a constant name). Even when `flag_2 == FALSE`, `Snap2Motion.exe` stores `"10"` by default — it is **not** a scalar runtime initializer! |
 | +7 | `1` | `param_1` | `int` | **Array lower bound** when `flag_2 == TRUE` (typically `0` or `1`). |
-| +8 | `0` | `param_2` | `int` | Reserved/auxiliary integer (typically `0`). |
+| +8 | `0` | `param_2` | `int` | **`PersistentIndex`** (verified via `TUserVariable.Load @ 0x00731ad0`): `0` = RAM variable; `> 0` maps primitive types (`Number`/`double`/`single`/`longint`/`integer`/`boolean`) to `TPersistent*` and emits `Name.Initialize(param_2);` in `AutostartAll`. |
 
 ### 6.2 `TUserConstant` (6 Lines)
 

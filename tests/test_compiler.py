@@ -387,6 +387,52 @@ def test_dsm_decompiler_validation():
     except dd.DSMValidationError as exc:
         assert "How to fix:" in str(exc)
 
+    # 3b. Axis collision & unmapped I/O validator warnings + distributed TDistributedT1Axis codegen
+    from douloi_compiler.project_codegen import generate_source_aut
+    hw_proj = dd.DouloiProject(
+        header="Douloi Block Program",
+        version="Version 1.41",
+        axis_groups=[
+            dd.AxisGroup(0, " {reference}", "LocalAx1", [1, 0, 1, 1, 1, 1, 1, 1], 10.0, 50.0, 50.0, False, 4000.0, 256, False),
+            dd.AxisGroup(0, " {reference}", "CollideAx", [1, 0, 1, 1, 1, 1, 1, 1], 10.0, 50.0, 50.0, False, 568.89, 256, False),
+        ],
+        named_ios=[
+            dd.NamedIO(0, " {reference}", "UnmappedIn", 0, 1, 0, True, 0, "   {persistent index}"),
+            dd.NamedIO(0, " {reference}", "MappedIn", 16, 1, 1, True, 0, "   {persistent index}"),
+        ],
+        controls=[
+            dd.ControlPlate(
+                class_name="TControlPlate", reference=0, reference_suffix=" {reference}",
+                name="Main", top_left=(0, 0), bottom_right=(100, 100),
+                bg_color=-16777211, font_name="Tahoma", font_flag=1, font_color=0,
+                font_size=8, extra_int=0, procedures=[], block_stream=[dd.BlockGap(["nil"])],
+                diagnostic_marker="0 0  diagnostic marker", title="Main",
+                children=[], declared_child_count=0, defined_data=[],
+            )
+        ],
+        footer=dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
+    )
+    hw_rep = hw_proj.validate(auto_fix=False)
+    hw_warns = [w for w in hw_rep.warnings]
+    assert sum(1 for w in hw_warns if w.code == "AXIS_GROUP_COLLISION") == 1, hw_warns
+    assert sum(1 for w in hw_warns if w.code == "UNMAPPED_NAMED_IO" and "UnmappedIn" in w.location) == 1, hw_warns
+    assert not any(w.code == "UNMAPPED_NAMED_IO" and "MappedIn" in w.location for w in hw_warns), hw_warns
+
+    # Move CollideAx -> Responder1 axis 1 and map UnmappedIn -> channel 2: zero warnings & proper distributed codegen
+    hw_proj.axis_groups[1].name = "RemoteAx"
+    hw_proj.axis_groups[1].int_params[1] = 1
+    hw_proj.named_ios[0].param_1 = 16
+    hw_proj.named_ios[0].channel = 2
+    hw_rep_ok = hw_proj.validate(auto_fix=False)
+    assert not any(w.code in ("AXIS_GROUP_COLLISION", "UNMAPPED_NAMED_IO") for w in hw_rep_ok.warnings), hw_rep_ok.warnings
+    src_aut = generate_source_aut(hw_proj)
+    assert "var Responder1:TDistributedController;" in src_aut
+    assert "var RemoteAx:TDistributedT1Axis;" in src_aut
+    assert src_aut.count("var Responder1:TDistributedController;") == 1
+    assert "  RemoteAx.Initialize(Responder1,1);" in src_aut
+    assert "  RemoteAx.SetMicrostepsPerStep(256);" in src_aut
+    assert "  SetMicrostepsPerStep(LocalAx1,256);" in src_aut
+
     # 4. Multi-plate synthetic JSON <-> DSM roundtrip with auto-fixed child count
     with tempfile.TemporaryDirectory(prefix="s2m_rt_") as td:
         j_path = Path(td) / "demo.json"

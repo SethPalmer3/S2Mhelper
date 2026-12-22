@@ -21,8 +21,11 @@ Where a construct compiles cleanly in our Python compiler ([douloi_compiler/comp
 | 9 | Single declaration per `const`/`type`/`var` keyword | `MotionLib32.dll` Unit 347 | Next line parsed as object field or statement | Supported (matches Snap2Motion) |
 | 10 | `Obj.Member` falls back to outer/global scope | `MotionLib32.dll @ 0x00508058` | Resolves global `const` when `{$IFNDEF}` skips local member | Supported (matches Snap2Motion) |
 | 11 | Preprocessor typos (`{$IFNFDEF`, unclosed `{$ELSE`) | `MotionLib32.dll @ 0x0060c3ec` | Accepted by permissive directive scanner | Supported (matches Snap2Motion) |
-| 12 | Manual `AutoUpdateDisplay` `TUserProcedure` lacks `*LastValue` vars | `Snap2Motion.exe @ 0x0074a02c` | `"Unable to find symbol '<Name>LastValue'"` | Compile error (matches Snap2Motion) |
+| 12 | Manual `AutoUpdateDisplay` / `AutoSetup` `TUserProcedure` | `Snap2Motion.exe @ 0x0074a02c`, `0x00749576` | Missing `*LastValue` vars fail compile; `HasAutoSetupProcedure = 0` skips auto-running `AutoSetup` | Compile error for missing vars; manual `AutoSetup` must be called from `Setup` |
 | 13 | Verbatim `TUserProcedure` emission | `Snap2Motion.exe @ 0x00734470` | Stray code pasted after `end;` is emitted verbatim | Emitted verbatim (matches Snap2Motion) |
+| 14 | Distributed `TAxisGroup` `int_params[1]` left at `0` (axis slot collision) | `Snap2Motion.exe @ 0x253b60` / OEM-2T firmware | Later axis overwrites Master `Axis[1..2]` scaling → runtime Escape Code `31` (`ParameterOutOfRange`) | `dsm_decompiler` validator emits `AXIS_GROUP_COLLISION` warning; `project_codegen.py` emits proper `TDistributedT*Axis` |
+| 15 | OEM-2T Rev F Flash capacity overflow (`> 106,496 B` at `$26000..$3FFFF`) | `For_OEM-2T\MotionLib32.dll` | Bare `"Compile error at row X column 1"` with no out-of-flash message | Python compiler reports exact Flash bytes; `--trim` compacts dead code/stubs |
+| 16 | Modal blocking `Prompter.writeln` | `Snap2Motion.exe @ 0x3a2210` | Displays an `"Ok"` dialog that stalls the calling task until dismissed | Non-blocking in Offline Sim; use `TStatic.writeln` for live progress |
 
 ---
 
@@ -157,10 +160,27 @@ In the `.DSM` text format (`dsm_decompiler.UserVariable`), the trailing fields a
 - If code is accidentally pasted below `end;` inside a `TUserProcedure` block (or a function is missing its closing `end;`), it is emitted verbatim and breaks compilation at the next procedure.
 - Trailing header comments such as `{Default}` or `{Block Accessible}` must be stripped before appending `; forward;` when generating forward declarations.
 
-### 4.3 `AutoUpdateDisplay` and `<ControlName>LastValue` Variables (`0x0074a02c`)
+### 4.3 `AutoUpdateDisplay`, `AutoSetup` (`HasAutoSetupProcedure`) and `<ControlName>LastValue` Variables (`0x0074a02c`, `0x00749576`)
 
-When Snap2Motion auto-generates a plate's `AutoUpdateDisplay` / `AutoSetup` from linked display controls, `Snap2Motion.exe` automatically emits `var <ControlName>LastValue:<Type>;` fields on the plate. However, if `AutoUpdateDisplay` has been converted into a manual `TUserProcedure`, `Snap2Motion.exe` does **not** emit those `*LastValue` fields — they must be explicitly declared as `TUserVariable`s on the owning plate.
+When Snap2Motion auto-generates a plate's `AutoUpdateDisplay` / `AutoSetup` from linked display controls, `Snap2Motion.exe` automatically emits `var <ControlName>LastValue:<Type>;` fields on the plate and sets `TControlPlate.HasAutoSetupProcedure` (`+0x64`, written at `0x0074a198..0x0074a211`) to `1`. However, if `AutoUpdateDisplay` / `AutoSetup` has been converted into a manual `TUserProcedure`:
+- `Snap2Motion.exe` does **not** emit those `*LastValue` fields — they must be explicitly declared as `TUserVariable`s on the owning plate.
+- `Snap2Motion.exe` (`RunProcedureSetup @ 0x00749576`) checks `HasAutoSetupProcedure` (`+0x64`) and **skips calling `AutoSetup` completely** when it is `0`. Call `AutoSetup;` explicitly from the plate's `Setup` event procedure (and guard `BeginTask(TaskAddr(AutoUpdateDisplay))` with `if not TaskPresent(TaskAddr(AutoUpdateDisplay)) then ...` so re-opening the plate via `PopUp` does not spawn duplicate background tasks).
 
 ### 4.4 Project Footer Remote Network Includes (`footer.extra_text`)
 
 If a `.DSM` project configures a remote network library in its footer (e.g., `For_OEM-2T\Resources\Remote Networks\OEM2T_Network.enc`), `Snap2Motion.exe` includes it via `{$I ...}` in `standard.aut` after `{$I standard.inc}`, providing `MasterComm`, `TDistributed*` types, `RemoteNetworkMount`, and `RemoteNetworkDismount`.
+
+### 4.5 Distributed `TAxisGroup` Node Mapping, `TDistributedT1Axis` API Differences & Escape Code `31`
+
+Binary inspection of `Snap2Motion.exe` (`TAxisGroup.Store @ 0x2534e8`, `Autostart @ 0x253b60`, `VarDecl @ 0x2543d0`, RTTI `@ 0x252f80`) and `For_OEM-2T\Resources\Remote Networks\OEM2T_Network.enc` revealed three critical pitfalls on multi-controller OEM-2T systems:
+- **Axis slot collisions (`int_params[1] = 0`)**: `TAxisGroup.int_params[1]` (`+0x10` = `GroupType`) is the **Responder node number** (`0` = Master, `1..15` = Responder `N`). If remote axes are left at `0`, all axes collide onto local Master `Axis[1..2]`, and later entries in `AutostartAll` silently overwrite earlier axes' `CountsPerUserUnit`, `Speed`, `Accel`, and `Decel`. When a Master axis subsequently requests a speed whose product `speed * counts_per_unit` exceeds OEM-2T's 2.0 MHz max step rate, the controller throws **Escape Code `31` (`ParameterOutOfRange`)** with no hint that an axis collision occurred.
+- **`TDistributedT1Axis` API asymmetry**: Unlike local `T1Axis` (which uses `.Init(Axis[k])` and free `SetMicrostepsPerStep(ax, ustep)`), `TDistributedT1Axis` uses `.Initialize(Responder<N>, k)` and method `.SetMicrostepsPerStep(ustep)`, and exposes `SetCountsPerUserUnit(...)` with **no** `CountsPerUserUnit` getter.
+- **Unmapped `TNamedIO` channels**: Local Master I/O uses `param_1 = 16` (`$10`), Responder I/O uses `param_1 = 1..15` (with `Responder<N>.NodeNumber`), and `channel = 0` on physical `io_type` `1..4` leaves the channel virtual/unmapped. Both `AXIS_GROUP_COLLISION` and `UNMAPPED_NAMED_IO` are caught automatically by `dsm_decompiler`'s validator.
+
+### 4.6 OEM-2T Rev F 104 KB Flash Limit & Cryptic Overflow Errors
+
+When compiling to Flash on OEM-2T Rev F (`--target oem-2t-512 --flash`, Flash range `$26000..$3FFFF` = **`106,496 B` / 104 KB**), exceeding Flash capacity in `For_OEM-2T\MotionLib32.dll` can surface as a bare `"Compile error at row X column 1"` pointing to an unrelated control event editor with **no** explicit out-of-flash diagnostic message. Running the Python compiler or `dsm_decompiler.py --trim --target oem-2t-512 --flash` reports exact Flash byte usage and compacts dead code, empty stubs, unused variables, and repeated call pairs to restore headroom.
+
+### 4.7 Blocking Modal `Prompter.writeln` vs. Non-Blocking `TStatic.writeln`
+
+In `Snap2Motion.exe` (`0x3a2210`), `Prompter.writeln(...)` displays a modal `"Ok"` dialog box that **pauses the calling controller task until the operator clicks Ok**. Calling `Prompter.writeln(...)` between startup checks, homing steps, or inside Admin/status helpers will interrupt automated sequences. For live non-blocking progress updates during homing or motion, write to a `TStatic` status control (`StatusBox.Clear; StatusBox.writeln(...);`), reserving `Prompter.writeln(...)` strictly for intentional operator confirmations and fault alerts.

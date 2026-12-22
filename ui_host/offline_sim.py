@@ -470,7 +470,11 @@ class OfflineSimulator:
         if ts.kind == "alias":
             u = ts.name.upper()
             # Built-in hardware & UI types
-            if u in ("T1AXIS", "T2AXIS", "T3AXIS", "T4AXIS", "T5AXIS", "T6AXIS", "TDISTRIBUTEDT1AXIS"):
+            if u in (
+                "T1AXIS", "T2AXIS", "T3AXIS", "T4AXIS", "T5AXIS", "T6AXIS",
+                "TDISTRIBUTEDT1AXIS", "TDISTRIBUTEDT2AXIS", "TDISTRIBUTEDT3AXIS",
+                "TDISTRIBUTEDT4AXIS", "TDISTRIBUTEDT5AXIS", "TDISTRIBUTEDT6AXIS",
+            ):
                 ax = VirtualAxis(name=path or u)
                 if path and "." not in path:
                     self.axes[path] = ax
@@ -1351,8 +1355,10 @@ class OfflineSimulator:
         hw = obj.hardware
         if isinstance(hw, VirtualAxis):
             hw.update()
-            if u == "INITIALIZE":
-                if vals:
+            if u in ("INITIALIZE", "INIT"):
+                if len(vals) >= 2 and isinstance(vals[0], SimObject) and isinstance(vals[1], (int, float)):
+                    hw.hw_index = int(vals[1])
+                elif vals and isinstance(vals[0], (int, float)):
                     hw.hw_index = int(vals[0])
                 return None
             if u == "SETMOTOR":
@@ -1441,10 +1447,15 @@ class OfflineSimulator:
 
         if isinstance(hw, VirtualDigitalIO):
             if u == "INITIALIZE":
-                if len(vals) >= 1 and isinstance(vals[0], (int, float)):
-                    hw.channel = int(vals[0])
-                if len(vals) >= 2:
-                    hw.inverted = bool(vals[1])
+                if len(vals) >= 3:
+                    if isinstance(vals[1], (int, float)):
+                        hw.channel = int(vals[1])
+                    hw.inverted = bool(vals[2])
+                else:
+                    if len(vals) >= 1 and isinstance(vals[0], (int, float)):
+                        hw.channel = int(vals[0])
+                    if len(vals) >= 2:
+                        hw.inverted = bool(vals[1])
                 return None
             if u == "ISON":
                 self._dispatch_physics_hooks("read_digital", hw)
@@ -1476,7 +1487,9 @@ class OfflineSimulator:
 
         if isinstance(hw, VirtualAnalogIO):
             if u == "INITIALIZE" and vals:
-                if isinstance(vals[0], (int, float)):
+                if len(vals) >= 2 and isinstance(vals[1], (int, float)):
+                    hw.channel = int(vals[1])
+                elif isinstance(vals[0], (int, float)):
                     hw.channel = int(vals[0])
                 return None
             if u == "VOLTAGE":
@@ -1503,7 +1516,15 @@ class OfflineSimulator:
                 return not bool(hw.value)
             return hw.value
 
-        # 5. Server / IsoIo
+        # 5. Server / IsoIo / Distributed Controller
+        if obj.type_name.upper() == "TDISTRIBUTEDCONTROLLER":
+            if u == "INITIALIZE" and vals and isinstance(vals[0], (int, float)):
+                obj.fields["NODENUMBER"] = Cell(int(vals[0]))
+                return None
+            if u == "NODENUMBER":
+                c = obj.fields.get("NODENUMBER")
+                return int(c.value) if c is not None else 0
+            return None
         if obj.type_name.upper() == "TSERVER":
             if u in ("MEMREADBYTE", "MEMREADWORD", "MEMREADLONGINT") and vals:
                 return self.mem.get(int(vals[0]), 0)

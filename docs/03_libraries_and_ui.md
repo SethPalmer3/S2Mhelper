@@ -128,6 +128,11 @@ Located in `Resources/Remote Networks/` and `Resources/Utility Programs/` (encry
 - **RS-232 Ring Networks (`OEM2T_Network.enc`, `MMC_Network.enc`, `IMC_Network.enc`)** and their slave firmware responders (`OEM2T_Responder.enc`, `MMC_Responder.enc`, `IMC_Responder.enc`):
   - **`MasterComm`**: RS-232 ring master protocol engine (`Initialize(NumberOfSlaveControllers)`, `SetBaudRate`, `Mount`/`Dismount`, `DetectRemoteControllers`, `RecoverCommunication`, binary command framing & checksums).
   - **`TDistributedController`**, **`TDistributedT1Axis`**, **`TDistributedDigitalInput`**, **`TDistributedDigitalOutput`**, **`TDistributedAnalogInput`**, **`TDistributedAnalogOutput`**, **`TDistributedUserLongint`**, **`TDistributedUserSingle`**, **`TDistributedUserBoolean`**, and **`ModuleTable`**: Mirror the exact local `T1Axis` / `TDigital*` / `TAnalog*` APIs transparently over the serial ring so the master controller can command remote axes and I/Os with identical Douloi Pascal syntax.
+    - **Verified `TDistributedT1Axis` API differences** (from `For_OEM-2T\Resources\Remote Networks\OEM2T_Network.enc`):
+      - Uses `.Initialize(Responder<N>, AxisIdx)` instead of local `.Init(Axis[AxisIdx])`.
+      - `SetMicrostepsPerStep(Microsteps)` is a **method** on `TDistributedT1Axis` (whereas local `T1Axis` uses the free procedure `SetMicrostepsPerStep(anAxis, Microsteps)` from `standard.inc`).
+      - Exposes `SetCountsPerUserUnit(...)` but has **no** `CountsPerUserUnit` getter method.
+      - Distributed I/O (`TDistributedDigitalInput`/`Output`, `TDistributedAnalogInput`/`Output`) passes `Responder<N>.NodeNumber` as the first argument to `.Initialize(...)`.
   - **`*_Responder.enc`**: Slave-side binary command dispatcher (`BinaryCommand[]`, `Fifo`, `Comm`, `Comm2`, `Mapper`, and `bb_*` command handlers for remote motion, I/O, and user tasks).
 - **Animatics SmartMotors (`Animatics SmartMotors.enc`)**:
   - Serial network driver exposing SmartMotor actuators through the same `MasterComm` + `TDistributedT1Axis` / `TDistributedDigital*` abstraction (`SendCommand`, `SendCommandLongintParam`, `ForceCommandNoEcho`).

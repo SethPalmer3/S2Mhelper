@@ -112,6 +112,7 @@ Core data structures and their exact roles:
 ### 2.7 `douloi_compiler/project_codegen.py` (Project-to-Pascal Generator)
 - **`generate_standard_aut(project, profile, compile_to_flash)`**: Reproduces `Snap2Motion.exe` `CompileStandard`.
 - **`generate_source_aut(project)`**: Reproduces `TControlPlate.GenerateObjectPascalFile`, including converting graphical `block_stream` trees (`TBlock_H`, `TBlock_Procedure`, `TBlock_C`, `TBlock_E`, `TBlock_R`, `TBlock_OnEvent`, `TBlock_Tasks`, `TBlock`, `TNumericExpression`, `TBooleanExpression`) into structured Douloi Pascal procedures.
+- **Distributed network code generation**: Scans both `axis_groups` (`1 <= int_params[1] <= 15`) and `named_ios` (`1 <= param_1 <= 15`) to emit `var Responder<N>: TDistributedController;` once per unique Responder node and `var <name>: TDistributedT<dim>Axis;` for remote axes. In `AutostartAll`, remote axes emit `Responder<N>.Initialize(<N>);`, `<name>.Initialize(Responder<N>, <ax_idx>);`, and the method `<name>.SetMicrostepsPerStep(<ustep>);`, while local Master axes keep `<name>.Init(Axis[<ax_idx>]);` and free `SetMicrostepsPerStep(<name>, <ustep>);`. Distributed I/O emits `<name>.Initialize(Responder<N>.NodeNumber, ...)`.
 
 ---
 
@@ -172,3 +173,5 @@ Lower addresses
 | `imc` | Integrated Motor Controller (ST486) | `ct_IMC=1` | `For_IMC` | ARMv7E-M Thumb-2 |
 | `mmc` | Multi-Axis Motion Controller | `ct_MMC_T=1` | `For_MMC` | ARMv7E-M Thumb-2 |
 | `offline` | Offline syntax/layout mode (matches `MotionLib32` offline defaults) | `ct_Cub=1` | `For_Cub` | ARMv7E-M Thumb-2 |
+
+> **OEM-2T Rev F Flash Limit**: When compiling with `--target oem-2t-512 --flash` (`CompileToFlash` enabled), user code resides in Flash range `$26000..$3FFFF` — a hard capacity of **`106,496 B` (104 KB)**. Use the heuristic `.DSM` trimmer (`s2m trim` / `dsm_decompiler.py --trim --target oem-2t-512 --flash`) to measure and shrink Data RAM, SRAM Code, and Flash Code footprint without altering runtime behavior.

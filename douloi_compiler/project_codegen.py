@@ -288,23 +288,36 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
 
     # Detect distributed OEM-2T network (footer.extra_text includes Network .enc or responders present)
     extra_inc = (getattr(getattr(project, "footer", None), "extra_text", "") or "").strip()
-    responder_nodes = sorted({
-        io.param_1 for io in project.named_ios
-        if 1 <= getattr(io, "param_1", 0) <= 15
-    })
+    responder_nodes = sorted(
+        {
+            ag.int_params[1] for ag in project.axis_groups
+            if len(getattr(ag, "int_params", ())) > 1 and 1 <= ag.int_params[1] <= 15
+        }
+        | {
+            io.param_1 for io in project.named_ios
+            if 1 <= getattr(io, "param_1", 0) <= 15
+        }
+    )
     has_distributed = bool(responder_nodes) or ("network" in extra_inc.lower())
 
     if has_distributed:
         lines.append("var Master:TDistributedController;")
 
     # 1. Axis groups (from UAxisGroups @ 0x00654f00)
+    emitted_responders: set[int] = set()
     for ag in project.axis_groups:
         n_axes = ag.int_params[0] if ag.int_params else 1
-        axis_type = f"T{max(1, n_axes)}Axis"
+        node = ag.int_params[1] if len(ag.int_params) > 1 else 0
+        if 1 <= node <= 15:
+            if node not in emitted_responders:
+                lines.append(f"var Responder{node}:TDistributedController;")
+                emitted_responders.add(node)
+            axis_type = f"TDistributedT{max(1, n_axes)}Axis"
+        else:
+            axis_type = f"T{max(1, n_axes)}Axis"
         lines.append(f"var {ag.name}:{axis_type};")
 
     # 2. Named IOs (from UNamedIO @ 0x0065cddc) + Responder controllers
-    emitted_responders: set[int] = set()
     for io in project.named_ios:
         p1 = getattr(io, "param_1", 0)
         if 1 <= p1 <= 15 and p1 not in emitted_responders:
@@ -527,16 +540,27 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
         ])
 
     # Axis group initialization calls
+    inited_responders: set[int] = set()
     for ag in project.axis_groups:
         n_axes = ag.int_params[0] if ag.int_params else 1
         if n_axes == 1:
+            node = ag.int_params[1] if len(ag.int_params) > 1 else 0
             ax_idx = ag.int_params[2] if len(ag.int_params) > 2 else 1
             if ax_idx < 1:
                 ax_idx = 1
-            lines.append(f"  {ag.name}.Init(Axis[{ax_idx}]);")
-            lines.append(f"  {ag.name}.SetCountsPerUserUnit({_format_pascal_number(str(ag.counts_per_unit))});")
-            if ag.micro_steps_per_step:
-                lines.append(f"  SetMicrostepsPerStep({ag.name},{ag.micro_steps_per_step});")
+            if 1 <= node <= 15:
+                if node not in inited_responders:
+                    lines.append(f"  Responder{node}.Initialize({node});")
+                    inited_responders.add(node)
+                lines.append(f"  {ag.name}.Initialize(Responder{node},{ax_idx});")
+                lines.append(f"  {ag.name}.SetCountsPerUserUnit({_format_pascal_number(str(ag.counts_per_unit))});")
+                if ag.micro_steps_per_step:
+                    lines.append(f"  {ag.name}.SetMicrostepsPerStep({ag.micro_steps_per_step});")
+            else:
+                lines.append(f"  {ag.name}.Init(Axis[{ax_idx}]);")
+                lines.append(f"  {ag.name}.SetCountsPerUserUnit({_format_pascal_number(str(ag.counts_per_unit))});")
+                if ag.micro_steps_per_step:
+                    lines.append(f"  SetMicrostepsPerStep({ag.name},{ag.micro_steps_per_step});")
             lines.append(f"  {ag.name}.SetSpeed({_format_pascal_number(str(ag.default_speed))});")
             lines.append(f"  {ag.name}.SetAccel({_format_pascal_number(str(ag.default_accel))});")
             lines.append(f"  {ag.name}.SetDecel({_format_pascal_number(str(ag.default_decel))});")
@@ -544,7 +568,6 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
             lines.append("  yield;")
 
     # Named IO initialization calls (including distributed responders)
-    inited_responders: set[int] = set()
     for io in project.named_ios:
         p1 = getattr(io, "param_1", 0)
         inv = "TRUE" if io.inverted else "FALSE"

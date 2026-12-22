@@ -240,6 +240,7 @@ flowchart LR
 | **Split / Merge Workspace (`dsm_tools/workspace.py`)** | `export_workspace`, `import_workspace`, `_parse_workspace_pas_file` | Exports/imports `project.json` + per-plate `code/*.pas` files with `@DSM_BLOCK` / `@DSM_END` markers (re-exported by `dsm_decompiler.py`). |
 | **Project Root & Footer** | `ProjectFooter`, `DouloiProject` | Top-level `.DSM` / JSON container, serialization (`dumps`/`dump`/`to_json`/`dump_json`), and validation entry point (`validate`). |
 | **Validation & Auto-Fix (`dsm_tools/validator.py`)** | `ValidationIssue`, `ValidationReport`, `DSMValidationError`, `_tokenize_pascal`, `_count_header_params`, `_parse_code_block_signature`, `_check_pascal_syntax`, `validate_project` | Structural, count, sentinel, Douloi Pascal block/forward/syntax, quirk, and dangling-reference verification + safe auto-repair (re-exported by `dsm_decompiler.py`). |
+| **Heuristic Trimmer (`dsm_tools/trimmer.py`)** | `TrimOptions`, `TrimReport`, `trim_project` | Empty stub removal, BFS dead-code/variable/constant elimination, repeated call-pair helper factoring, `Delay(round(N))` simplification, and optional compiled RAM/Flash byte diff (re-exported by `dsm_decompiler.py`). |
 | **JSON Reconstruction** | `_restore`, `_restore_control`, `_restore_defined`, `_restore_block`, `_restore_field` | Schema-checked dataclass reconstruction from `json.loads()` dicts (rejects missing required fields or unknown extra keys). |
 | **CLI Frontend** | `main()` | Command-line interface supporting `.dsm ↔ .json`, `--check`, `--no-fix`, `--strict`, `--no-validate`, and `--in-place`. |
 
@@ -283,6 +284,8 @@ flowchart LR
 | `SNAP_STRING_PARAM_QUIRK` | A procedure/function uses an inline `string[N]` or by-value `string` parameter, which `MotionLib32.dll` rejects (hint: use `var param: string`). |
 | `SNAP_STRING_RETURN_QUIRK` | A function returns a `string` type (hint: return via a `var` parameter). |
 | `INVERTED_GEOMETRY` | Control bounding box has `x2 < x1` or `y2 < y1`. |
+| `AXIS_GROUP_COLLISION` | Two single-axis `TAxisGroup`s map to the same `(node, axis_index)` hardware slot (`int_params[1], int_params[2]`), causing the later axis in `AutostartAll` to overwrite `CountsPerUserUnit`/speed/accel and potentially trigger hardware Escape Code `31`. |
+| `UNMAPPED_NAMED_IO` | A physical digital/analog `TNamedIO` (`io_type` `1..4`) has `channel == 0` (virtual/unmapped — will not read hardware sensors or drive physical outputs). |
 
 ---
 
