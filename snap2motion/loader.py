@@ -16,6 +16,7 @@ import sys
 from typing import Any
 
 from .project import Project
+from .verifier import register_project_loader
 
 
 _FACTORY_CANDIDATE_NAMES = ("build_project", "create_project", "make_project", "get_project")
@@ -177,11 +178,11 @@ def load_sdk_project(spec: str | Path, *, target: str = "oem-2t") -> tuple[Proje
 
 
 def load_douloi_project(spec: str | Path, *, strict: bool = True) -> tuple[Any, Path, str, Project | None]:
-    """Load any project source into a `dsm_decompiler.DouloiProject`.
+    """Load any project source into a `dsm_tools.DouloiProject`.
 
     Returns `(douloi_project, base_dir, source_kind, sdk_project_or_none)`.
     """
-    import dsm_decompiler as dd
+    from dsm_tools import DouloiProject
 
     if is_python_project_spec(spec):
         sdk_proj, base_dir = load_python_project(spec)
@@ -189,7 +190,10 @@ def load_douloi_project(spec: str | Path, *, strict: bool = True) -> tuple[Any, 
 
     path = Path(spec)
     if path.is_dir():
-        return dd.DouloiProject.load_workspace(path), path.resolve(), "workspace", None
+        return DouloiProject.load_workspace(path), path.resolve(), "workspace", None
     if path.suffix.lower() == ".json":
-        return dd.DouloiProject.load_json(path), path.resolve().parent, "json", None
-    return dd.DouloiProject.load(path, strict=strict), path.resolve().parent, "dsm", None
+        return DouloiProject.load_json(path), path.resolve().parent, "json", None
+    return DouloiProject.load(path, strict=strict), path.resolve().parent, "dsm", None
+
+
+register_project_loader(load_douloi_project, resolve_project_base_path)

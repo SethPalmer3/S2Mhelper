@@ -1,70 +1,47 @@
-"""Douloi Object-Based Pascal code generator (`standard.aut` & `source.aut`).
+"""Douloi Object-Based Pascal code generator backed by `douloi_compiler.project_codegen`.
 
-Converts any `snap2motion.Project` (Python-authored, `.DSM`-loaded, or hybrid) into
-Snap2Motion.exe-compatible `standard.aut` and `source.aut` files ready for `MotionLib32.dll`
-or `libMotionLib32.so`.
+Converts `snap2motion.Project` to `dsm_tools.DouloiProject` in memory and delegates all
+`standard.aut` / `source.aut` emission to the single canonical generator in
+`douloi_compiler.project_codegen`.
 """
 from __future__ import annotations
 
 from typing import Any
 
-from .blocks import reconstruct_block_stream_pascal
-from .controls import BitmapPart, Button, ControlBase, Editor, ListBox, Plate, StaticText
-from .models import (
-    NAMED_IO_TYPE_ANALOG_INPUT,
-    NAMED_IO_TYPE_ANALOG_OUTPUT,
-    NAMED_IO_TYPE_DIGITAL_INPUT,
-    NAMED_IO_TYPE_DIGITAL_OUTPUT,
-    PlateConstant,
-    PlateInclude,
-    PlateType,
-    PlateVariable,
-    ProcedureSpec,
-    TargetProfile,
-    resolve_target_profile,
+from douloi_compiler import TARGET_PROFILES
+from douloi_compiler.project_codegen import (
+    generate_source_aut as _generate_source_aut,
+    generate_standard_aut as _generate_standard_aut,
 )
-from .transpiler import ensure_pascal_source
+
+from .dsm_codec import project_to_douloi_project
+from .models import TargetProfile
 
 
-_CONTROL_BASE_PASCAL_TYPE: dict[str, str] = {
-    "TControlButton": "TButton",
-    "TControlStatic": "TStatic",
-    "TControlEditor": "TEditor",
-    "TControlListBox": "TListBox",
-}
+def _collect_sdk_extras(project: Any) -> tuple[list[str], list[tuple[str, str]]]:
+    init_statements: list[str] = []
+    for full_path, plate in project.iter_plates():
+        for plate_var in plate.variables:
+            if not plate_var.is_array and plate_var.persistent_index == 0 and plate_var.initial_value is not None:
+                val = plate_var.initial_value
+                init_lit = (
+                    "TRUE"
+                    if val is True
+                    else "FALSE"
+                    if val is False
+                    else f"'{val}'"
+                    if isinstance(val, str)
+                    else repr(val)
+                )
+                init_statements.append(f"  {full_path}.{plate_var.name}:={init_lit};")
 
-
-def _format_pascal_number(value: float) -> str:
-    if float(value).is_integer() and abs(value) < 1e12:
-        return str(int(value))
-    return repr(float(value))
-
-
-def _format_forward_header(first_line: str) -> str:
-    cleaned = first_line.strip()
-    while cleaned.endswith("}") and "{" in cleaned:
-        cleaned = cleaned[: cleaned.rfind("{")].rstrip()
-    if "//" in cleaned:
-        cleaned = cleaned.split("//", 1)[0].rstrip()
-    if not cleaned.endswith(";"):
-        cleaned += ";"
-    return f"{cleaned} forward;"
-
-
-def _qualify_procedure_header(source_code: str, owner_path: str) -> str:
-    lines = source_code.splitlines()
-    if not lines:
-        return source_code
-    first_stripped = lines[0].lstrip()
-    first_lower = first_stripped.lower()
-    for keyword in ("procedure ", "function "):
-        if first_lower.startswith(keyword):
-            remainder = first_stripped[len(keyword) :].lstrip()
-            proc_name = remainder.split("(")[0].split(":")[0].split(";")[0].strip()
-            if "." not in proc_name:
-                lines[0] = f"{first_stripped[:len(keyword)]}{owner_path}.{remainder}"
-            break
-    return "\n".join(lines)
+    event_triggers: list[tuple[str, str]] = []
+    for index, trigger in enumerate(getattr(project, "event_triggers", ()), start=1):
+        action_name = f"OnEventActions_{index}"
+        cond_pascal = trigger.condition_pascal or "false"
+        if trigger.handler.spec.pascal_source or trigger.handler.spec.python_callable is not None:
+            event_triggers.append((cond_pascal, trigger.handler.qualified_path or action_name))
+    return init_statements, event_triggers
 
 
 def generate_standard_aut(
@@ -75,359 +52,31 @@ def generate_standard_aut(
     standard_inc_name: str = "standard.inc",
     override_network_inc: str | None = None,
 ) -> str:
-    """Generate `standard.aut` matching Snap2Motion.exe's `CompileStandard`."""
-    profile = resolve_target_profile(target if target is not None else project.target)
-    lines: list[str] = ["{Generated standard.aut by snap2motion Python SDK}"]
-    if compile_to_flash:
-        lines.append("var CompileToFlash:boolean;")
-    for define in project.footer.define_constants:
-        if define.enabled and define.definition.strip():
-            if define.description:
-                lines.append(f"{{ {define.description} }}")
-            lines.append(define.definition.strip())
-    lines.append(f"const {profile.controller_const}={profile.controller_const_val};")
-    lines.append(f"{{$I {standard_inc_name}}}")
-    extra_include = (override_network_inc or project.footer.extra_text or "").strip()
-    if extra_include and extra_include.lower().endswith((".enc", ".inc", ".pas", ".aut")):
-        lines.append(f"{{$I {extra_include}}}")
-    return "\n".join(lines) + "\n"
+    """Generate `standard.aut` via canonical `douloi_compiler.project_codegen`."""
+    target_key = target.name.lower() if isinstance(target, TargetProfile) else (target or project.target).lower()
+    compiler_profile = TARGET_PROFILES[target_key]
+    dp = project_to_douloi_project(project)
+    return _generate_standard_aut(
+        dp,
+        compiler_profile,
+        compile_to_flash=compile_to_flash,
+        standard_inc_name=standard_inc_name,
+        override_network_inc=override_network_inc,
+    )
 
 
 def generate_source_aut(project: Any, *, include_event_dispatcher: bool = True) -> str:
-    """Generate `source.aut` containing hardware declarations, plates, methods, and RTOS startup."""
-    source_lines: list[str] = ["{Source generated by snap2motion Python SDK}", ""]
-
-    extra_inc = (project.footer.extra_text or "").strip()
-    responder_nodes = sorted(
-        {axis_group.node for axis_group in project.axis_groups if axis_group.is_distributed}
-        | {named_io.module_or_node for named_io in project.named_ios if named_io.is_distributed}
+    """Generate `source.aut` via canonical `douloi_compiler.project_codegen`."""
+    dp = project_to_douloi_project(project)
+    extra_inits, extra_events = _collect_sdk_extras(project)
+    return _generate_source_aut(
+        dp,
+        extra_init_statements=extra_inits,
+        extra_event_triggers=extra_events,
+        include_event_dispatcher=include_event_dispatcher,
+        include_idle_event_dispatcher=False,
+        use_builtin_event_recover=True,
     )
-    has_distributed = bool(responder_nodes) or ("network" in extra_inc.lower())
-    if has_distributed:
-        source_lines.append("var Master:TDistributedController;")
-
-    declared_responders: set[int] = set()
-    for axis_group in project.axis_groups:
-        if axis_group.is_distributed and axis_group.node not in declared_responders:
-            source_lines.append(f"var Responder{axis_group.node}:TDistributedController;")
-            declared_responders.add(axis_group.node)
-        source_lines.append(f"var {axis_group.name}:{axis_group.pascal_type};")
-
-    for named_io in project.named_ios:
-        if named_io.is_distributed and named_io.module_or_node not in declared_responders:
-            source_lines.append(f"var Responder{named_io.module_or_node}:TDistributedController;")
-            declared_responders.add(named_io.module_or_node)
-        source_lines.append(f"var {named_io.name}:{named_io.type_name};")
-
-    source_lines.extend([
-        "",
-        "procedure AutostartAll; forward;",
-        "procedure WaitForOtherAutostartsToFinish; forward;",
-        "",
-    ])
-
-    all_method_bodies: list[str] = []
-    autoinit_calls: list[str] = []
-    setup_calls: list[str] = []
-    autostart_tasks: list[str] = []
-    autostart_last_tasks: list[str] = []
-    plate_init_statements: list[str] = []
-    on_event_entries: list[tuple[str, str]] = []
-
-    def emit_control(ctrl: ControlBase | BitmapPart, parent_path: str, indent: str) -> list[str]:
-        if isinstance(ctrl, BitmapPart):
-            return []
-
-        full_path = f"{parent_path}.{ctrl.name}" if parent_path else ctrl.name
-        decl_lines: list[str] = []
-
-        if isinstance(ctrl, Plate):
-            decl_lines.append(f"{indent}var {ctrl.name}:Object(TPlate)")
-            seen_member_procs: set[str] = set()
-
-            ordered_items = (
-                ctrl.defined_data_order
-                if ctrl.defined_data_order
-                else [*ctrl.constants, *ctrl.types, *ctrl.variables, *ctrl.includes, *ctrl.defined_procedures]
-            )
-            for item in ordered_items:
-                if isinstance(item, PlateConstant):
-                    decl_lines.append(f"{indent}  const {item.name}={item.pascal_literal};")
-                elif isinstance(item, PlateVariable):
-                    pascal_type = item.pascal_type
-                    if item.is_array:
-                        decl_lines.append(
-                            f"{indent}  var {item.name}:array[{item.lower_bound}..{item.upper_bound}] of {pascal_type};"
-                        )
-                        if item.persistent_index > 0:
-                            plate_init_statements.append(
-                                f"  {full_path}.{item.name}[{item.lower_bound}].Initialize({item.persistent_index});"
-                            )
-                    else:
-                        decl_lines.append(f"{indent}  var {item.name}:{pascal_type};")
-                        if item.persistent_index > 0:
-                            plate_init_statements.append(
-                                f"  {full_path}.{item.name}.Initialize({item.persistent_index});"
-                            )
-                        elif item.initial_value is not None:
-                            init_lit = (
-                                "TRUE"
-                                if item.initial_value is True
-                                else "FALSE"
-                                if item.initial_value is False
-                                else f"'{item.initial_value}'"
-                                if isinstance(item.initial_value, str)
-                                else repr(item.initial_value)
-                            )
-                            plate_init_statements.append(f"  {full_path}.{item.name}:={init_lit};")
-                elif isinstance(item, PlateType):
-                    for type_line in item.source_code.splitlines():
-                        decl_lines.append(f"{indent}  {type_line}")
-                elif isinstance(item, PlateInclude):
-                    decl_lines.append(f"{indent}  {{$I {item.filename}}}")
-                elif isinstance(item, ProcedureSpec):
-                    proc_source = ensure_pascal_source(item)
-                    if not proc_source:
-                        continue
-                    seen_member_procs.add(item.name.upper())
-                    decl_lines.append(f"{indent}  {_format_forward_header(proc_source.splitlines()[0])}")
-                    all_method_bodies.append(_qualify_procedure_header(proc_source, full_path))
-                    all_method_bodies.append("")
-
-            for child in ctrl.children:
-                decl_lines.extend(emit_control(child, full_path, indent + "  "))
-
-            for proc_spec in ctrl.procedures:
-                proc_source = ensure_pascal_source(proc_spec)
-                if not proc_source or proc_spec.name.upper() in seen_member_procs:
-                    continue
-                seen_member_procs.add(proc_spec.name.upper())
-                decl_lines.append(f"{indent}  {_format_forward_header(proc_source.splitlines()[0])}")
-                all_method_bodies.append(_qualify_procedure_header(proc_source, full_path))
-                all_method_bodies.append("")
-                upper_name = proc_spec.name.upper()
-                if upper_name == "SETUP":
-                    setup_calls.append(f"  {full_path}.Setup;")
-                elif upper_name == "AUTOINITIALIZE":
-                    autoinit_calls.append(f"  {full_path}.AutoInitialize;")
-                elif upper_name == "AUTOSTART":
-                    autostart_tasks.append(f"{full_path}.{proc_spec.name}")
-                elif upper_name == "AUTOSTARTLAST":
-                    autostart_last_tasks.append(f"{full_path}.{proc_spec.name}")
-
-            block_fwds, block_bodies, block_special, block_events = reconstruct_block_stream_pascal(
-                ctrl.block_stream, full_path
-            )
-            for forward_decl in block_fwds:
-                proc_token = forward_decl.strip().split()[1].rstrip(";").upper()
-                if proc_token not in seen_member_procs:
-                    seen_member_procs.add(proc_token)
-                    decl_lines.append(f"{indent}{forward_decl}")
-            all_method_bodies.extend(block_bodies)
-            on_event_entries.extend(block_events)
-            for special_name in block_special:
-                upper_name = special_name.upper()
-                if upper_name == "SETUP" and f"  {full_path}.Setup;" not in setup_calls:
-                    setup_calls.append(f"  {full_path}.Setup;")
-                elif upper_name == "AUTOSTART":
-                    autostart_tasks.append(f"{full_path}.{special_name}")
-                elif upper_name == "AUTOSTARTLAST":
-                    autostart_last_tasks.append(f"{full_path}.{special_name}")
-
-            decl_lines.append(f"{indent}  end;")
-            decl_lines.append("")
-            return decl_lines
-
-        # Leaf UI control (Button, StaticText, Editor, ListBox/Dropdown)
-        base_pascal_type = _CONTROL_BASE_PASCAL_TYPE.get(ctrl.class_name, "TStatic")
-        has_behavior = bool(ctrl.procedures) or any(item.class_name != "BlockGap" for item in ctrl.block_stream)
-        if not has_behavior:
-            decl_lines.append(f"{indent}var {ctrl.name}:{base_pascal_type};")
-            return decl_lines
-
-        decl_lines.append(f"{indent}var {ctrl.name}:Object({base_pascal_type})")
-        for proc_spec in ctrl.procedures:
-            proc_source = ensure_pascal_source(proc_spec)
-            if not proc_source:
-                continue
-            decl_lines.append(f"{indent}  {_format_forward_header(proc_source.splitlines()[0])}")
-            all_method_bodies.append(_qualify_procedure_header(proc_source, full_path))
-            all_method_bodies.append("")
-        block_fwds, block_bodies, _special, block_events = reconstruct_block_stream_pascal(
-            ctrl.block_stream, full_path
-        )
-        decl_lines.extend(f"{indent}{fw}" for fw in block_fwds)
-        all_method_bodies.extend(block_bodies)
-        on_event_entries.extend(block_events)
-        decl_lines.append(f"{indent}  end;")
-        return decl_lines
-
-    for root_plate in project.root_plates:
-        source_lines.extend(emit_control(root_plate, "", ""))
-
-    # Include Python-registered `@project.on_event(...)` triggers
-    event_triggers = list(getattr(project, "event_triggers", ()))
-    if include_event_dispatcher and (event_triggers or on_event_entries):
-        for index, trigger in enumerate(event_triggers, start=1):
-            action_name = f"OnEventActions_{index}"
-            cond_pascal = trigger.condition_pascal or "false"
-            if trigger.handler.spec.pascal_source or trigger.handler.spec.python_callable is not None:
-                on_event_entries.append((cond_pascal, trigger.handler.qualified_path or action_name))
-
-    source_lines.extend(all_method_bodies)
-
-    source_lines.extend([
-        "procedure WaitForOtherAutostartsToFinish;",
-        "  begin",
-        *[f"  while TaskPresent(TaskAddr({task_path})) do Yield;" for task_path in autostart_tasks],
-        "  end;",
-        "",
-    ])
-
-    if include_event_dispatcher and on_event_entries:
-        state_decls = [f"  var _ev_prev_{idx}:boolean;" for idx in range(len(on_event_entries))]
-        state_decls.extend(f"  var _ev_cur_{idx}:boolean;" for idx in range(len(on_event_entries)))
-        loop_checks: list[str] = []
-        for idx, (condition_expr, handler_path) in enumerate(on_event_entries):
-            loop_checks.extend([
-                f"      _ev_cur_{idx}:=({condition_expr});",
-                f"      if _ev_cur_{idx} and (not _ev_prev_{idx}) then",
-                f"        BeginTask(TaskAddr({handler_path}));",
-                f"      _ev_prev_{idx}:=_ev_cur_{idx};",
-            ])
-        source_lines.extend([
-            "procedure OnEventDispatcher;",
-            *state_decls,
-            "  begin",
-            "  while true do",
-            "    begin",
-            "    try",
-            "      begin",
-            *loop_checks,
-            "      Yield;",
-            "      end",
-            "    recover",
-            "      begin",
-            "      Yield;",
-            "      end;",
-            "    end;",
-            "  end;",
-            "",
-        ])
-
-    source_lines.extend([
-        "procedure AutostartAll;",
-        "  begin",
-        f"  SetSampleRate({project.footer.sample_rate});",
-        "  Initialize;",
-    ])
-
-    if has_distributed:
-        highest_node = max(responder_nodes) if responder_nodes else 1
-        source_lines.extend([
-            "  Master.Initialize(0);",
-            "  Delay(1000);",
-            "  try",
-            "    begin",
-            f"    MasterComm.Initialize({highest_node});",
-            "    end",
-            "  recover",
-            "    begin",
-            "    TurnYellowLED(On);",
-            "    Prompter.writeln('Unable to connect to Responder controllers - check power and wiring');",
-            "    Escape(EscapeCode);",
-            "    end;",
-        ])
-
-    initialized_responders: set[int] = set()
-    for axis_group in project.axis_groups:
-        if axis_group.axis_count == 1:
-            channel = max(1, axis_group.axis_index)
-            if axis_group.is_distributed:
-                if axis_group.node not in initialized_responders:
-                    source_lines.append(f"  Responder{axis_group.node}.Initialize({axis_group.node});")
-                    initialized_responders.add(axis_group.node)
-                source_lines.append(f"  {axis_group.name}.Initialize(Responder{axis_group.node},{channel});")
-                source_lines.append(
-                    f"  {axis_group.name}.SetCountsPerUserUnit({_format_pascal_number(axis_group.counts_per_unit)});"
-                )
-                if axis_group.microsteps:
-                    source_lines.append(f"  {axis_group.name}.SetMicrostepsPerStep({axis_group.microsteps});")
-            else:
-                source_lines.append(f"  {axis_group.name}.Init(Axis[{channel}]);")
-                source_lines.append(
-                    f"  {axis_group.name}.SetCountsPerUserUnit({_format_pascal_number(axis_group.counts_per_unit)});"
-                )
-                if axis_group.microsteps:
-                    source_lines.append(f"  SetMicrostepsPerStep({axis_group.name},{axis_group.microsteps});")
-        else:
-            axis_args = ", ".join(f"Axis[{max(1, ch)}]" for ch in axis_group.channels[: axis_group.axis_count])
-            source_lines.append(f"  {axis_group.name}.Initialize({axis_args});")
-            source_lines.append(
-                f"  {axis_group.name}.SetCountsPerUserUnit({_format_pascal_number(axis_group.counts_per_unit)});"
-            )
-        source_lines.append(f"  {axis_group.name}.SetSpeed({_format_pascal_number(axis_group.speed)});")
-        source_lines.append(f"  {axis_group.name}.SetAccel({_format_pascal_number(axis_group.accel)});")
-        source_lines.append(f"  {axis_group.name}.SetDecel({_format_pascal_number(axis_group.decel)});")
-        source_lines.append(
-            f"  {axis_group.name}.SetCoordinateInversion({'TRUE' if axis_group.invert_coords else 'FALSE'});"
-        )
-        source_lines.append("  yield;")
-
-    for named_io in project.named_ios:
-        inv_literal = "TRUE" if named_io.inverted else "FALSE"
-        if named_io.is_distributed:
-            if named_io.module_or_node not in initialized_responders:
-                source_lines.append(f"  Responder{named_io.module_or_node}.Initialize({named_io.module_or_node});")
-                initialized_responders.add(named_io.module_or_node)
-            if named_io.io_type in (NAMED_IO_TYPE_DIGITAL_INPUT, NAMED_IO_TYPE_DIGITAL_OUTPUT):
-                source_lines.append(
-                    f"  {named_io.name}.Initialize(Responder{named_io.module_or_node}.NodeNumber,"
-                    f"{named_io.channel},{inv_literal});"
-                )
-            elif named_io.io_type in (NAMED_IO_TYPE_ANALOG_INPUT, NAMED_IO_TYPE_ANALOG_OUTPUT):
-                source_lines.append(
-                    f"  {named_io.name}.Initialize(Responder{named_io.module_or_node}.NodeNumber,{named_io.channel});"
-                )
-        elif named_io.io_type in (NAMED_IO_TYPE_DIGITAL_INPUT, NAMED_IO_TYPE_DIGITAL_OUTPUT):
-            source_lines.append(f"  {named_io.name}.Initialize({named_io.module_or_node},{named_io.channel},{inv_literal});")
-        elif named_io.io_type in (NAMED_IO_TYPE_ANALOG_INPUT, NAMED_IO_TYPE_ANALOG_OUTPUT):
-            source_lines.append(f"  {named_io.name}.Initialize({named_io.module_or_node},{named_io.channel});")
-        else:
-            source_lines.append(f"  {named_io.name}.Initialize({named_io.persistent_index});")
-        source_lines.append("  yield;")
-
-    source_lines.extend(plate_init_statements)
-    source_lines.extend(autoinit_calls)
-    source_lines.extend(setup_calls)
-    for task_path in autostart_tasks:
-        source_lines.append(f"  BeginTask(TaskAddr({task_path}));")
-    if include_event_dispatcher and on_event_entries:
-        source_lines.append("  BeginTask(TaskAddr(OnEventDispatcher));")
-    if autostart_last_tasks:
-        source_lines.append("  WaitForOtherAutostartsToFinish;")
-        for task_path in autostart_last_tasks:
-            source_lines.append(f"  BeginTask(TaskAddr({task_path}));")
-
-    source_lines.extend([
-        "  end;",
-        "",
-        "procedure SoftwareStop;",
-        "  begin",
-        *[
-            f"  {axis_group.name}.Abort;\n  {axis_group.name}.SetMotor(off);\n  yield;"
-            for axis_group in project.axis_groups
-        ],
-        "  end;",
-        "",
-        "procedure FlashAutostartAll;",
-        "  begin",
-        "  AutostartAll;",
-        f"  {project.root_plates[0].name}.Setup;" if project.root_plates else "  ;",
-        "  end;",
-        "",
-    ])
-    return "\n".join(source_lines)
 
 
 def generate_project_pascal(
@@ -449,3 +98,10 @@ def generate_project_pascal(
         ),
         generate_source_aut(project),
     )
+
+
+__all__ = [
+    "generate_project_pascal",
+    "generate_source_aut",
+    "generate_standard_aut",
+]

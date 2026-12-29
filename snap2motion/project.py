@@ -15,7 +15,14 @@ from .controls import (
     ProcedureHandle,
     PrompterControl,
 )
-from .dsm_codec import load_dsm, save_dsm, serialize_project_to_dsm
+from .dsm_codec import (
+    douloi_project_to_project,
+    load_dsm,
+    project_to_douloi_project,
+    register_project_factory,
+    save_dsm,
+    serialize_project_to_dsm,
+)
 from .hardware.dll_client import DEFAULT_SNAP_DIR, create_motion_dll_client, resolve_motion_dll_path
 from .hardware.session import (
     AttachSummary,
@@ -432,24 +439,19 @@ class Project:
     def from_dsm(cls, path: str | Path, *, target: str = "oem-2t") -> Project:
         return load_dsm(path, target=target)
 
-    # --- Interoperability with `dsm_decompiler`, `dsm_tools`, `DouloiCompiler` & `verify_project` ---
+    # --- Interoperability with `dsm_tools`, `douloi_compiler` & `snap2motion.verifier` ---
 
     def to_douloi_project(self) -> Any:
-        """Convert this `snap2motion.Project` to a `dsm_decompiler.DouloiProject`."""
-        import dsm_decompiler as dd
-
-        return dd.DouloiProject.loads(self.to_dsm_text())
+        """Convert this `snap2motion.Project` directly to a `dsm_tools.DouloiProject`."""
+        return project_to_douloi_project(self)
 
     @classmethod
     def from_douloi_project(cls, douloi_project: Any, *, target: str = "oem-2t") -> Project:
-        """Construct a `snap2motion.Project` from a `dsm_decompiler.DouloiProject`."""
-        from .dsm_codec import parse_dsm_to_project
-
-        text = douloi_project.dumps(validate=False, verify_roundtrip=False)
-        return parse_dsm_to_project(text, target=target)
+        """Construct a `snap2motion.Project` directly from a `dsm_tools.DouloiProject`."""
+        return douloi_project_to_project(douloi_project, target=target, project_cls=cls)
 
     def save_json(self, path: str | Path, *, validate: bool = True) -> Path:
-        """Export this project as validated JSON compatible with `dsm_decompiler`."""
+        """Export this project as validated JSON compatible with `dsm_tools`."""
         dp = self.to_douloi_project()
         target_path = Path(path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,10 +460,10 @@ class Project:
 
     @classmethod
     def from_json(cls, path: str | Path, *, target: str = "oem-2t") -> Project:
-        """Load a `snap2motion.Project` from a `dsm_decompiler` JSON export."""
-        import dsm_decompiler as dd
+        """Load a `snap2motion.Project` from a `dsm_tools` JSON export."""
+        from dsm_tools import DouloiProject
 
-        dp = dd.DouloiProject.load_json(path)
+        dp = DouloiProject.load_json(path)
         return cls.from_douloi_project(dp, target=target)
 
     def export_workspace(self, out_dir: str | Path, *, validate: bool = False) -> Path:
@@ -474,9 +476,9 @@ class Project:
     @classmethod
     def from_workspace(cls, workspace_dir: str | Path, *, target: str = "oem-2t") -> Project:
         """Load a `snap2motion.Project` from a split workspace directory."""
-        import dsm_decompiler as dd
+        from dsm_tools import DouloiProject
 
-        dp = dd.DouloiProject.load_workspace(workspace_dir)
+        dp = DouloiProject.load_workspace(workspace_dir)
         return cls.from_douloi_project(dp, target=target)
 
     def compile_offline(
@@ -534,22 +536,19 @@ class Project:
         skip_dll: bool = False,
         compile_to_flash: bool = True,
     ) -> tuple[bool, list[Any]]:
-        """Run full 3-stage pre-flight verification (`verify_project`) on this project."""
-        import tempfile
-        import verify_project as vp
+        """Run full 4-stage pre-flight verification (`snap2motion.verifier`) in memory."""
+        from .verifier import verify_douloi_project
 
-        with tempfile.TemporaryDirectory(prefix="s2m_sdk_verify_") as td:
-            tmp_dsm = Path(td) / f"{self.name}.dsm"
-            self.save_dsm(tmp_dsm)
-            return vp.verify_project(
-                tmp_dsm,
-                target=target or self.target,
-                snap_dir=Path(snap_dir),
-                strict=strict,
-                allow_quirks=allow_quirks,
-                compile_to_flash=compile_to_flash,
-                skip_dll=skip_dll,
-            )
+        return verify_douloi_project(
+            self.to_douloi_project(),
+            sdk_proj=self,
+            target=target or self.target,
+            snap_dir=Path(snap_dir),
+            strict=strict,
+            allow_quirks=allow_quirks,
+            compile_to_flash=compile_to_flash,
+            skip_dll=skip_dll,
+        )
 
     # --- Offline Multi-Tasking Runtime ---
 
@@ -703,3 +702,7 @@ class Project:
         )
         root.mainloop()
         return 0
+
+
+# Register `Project` with `dsm_codec` so `dsm_codec` never imports `.project`.
+register_project_factory(Project)

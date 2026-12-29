@@ -53,20 +53,16 @@ from ui_host.tk_adapters import (
 )
 
 def load_dsm_project(dsm_path: str | Path, snap_dir: str | Path = r"C:\Program Files (x86)\Snap2Motion") -> Any:
-    """Load a .DSM, .json, or --split workspace directory via dsm_decompiler."""
-    for candidate in (_ROOT_DIR, Path(snap_dir)):
-        if (candidate / "dsm_decompiler.py").is_file():
-            if str(candidate) not in sys.path:
-                sys.path.insert(0, str(candidate))
-            break
-    import dsm_decompiler
+    """Load a .DSM, .json, or --split workspace directory via `dsm_tools`."""
+    del snap_dir  # retained for backwards-compatible signature
+    from dsm_tools import DouloiProject
 
     p = Path(dsm_path)
     if p.is_dir():
-        return dsm_decompiler.DouloiProject.load_workspace(p)
+        return DouloiProject.load_workspace(p)
     if p.suffix.lower() == ".json":
-        return dsm_decompiler.DouloiProject.load_json(p)
-    return dsm_decompiler.DouloiProject.loads(p.read_text(encoding="latin-1", errors="replace"))
+        return DouloiProject.load_json(p)
+    return DouloiProject.loads(p.read_text(encoding="latin-1", errors="replace"))
 
 
 # ---------------------------------------------------------------------------

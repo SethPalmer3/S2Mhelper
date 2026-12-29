@@ -3,10 +3,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import TYPE_CHECKING, Any, Callable
-
-if TYPE_CHECKING:
-    from dsm_decompiler import DouloiProject, UserCodeBlock
+from .ast import (
+    BLOCK_CLASSES,
+    BaseControl,
+    BlockGap,
+    BlockNode,
+    ControlBitmapPart,
+    ControlEditor,
+    ControlListBox,
+    ControlPlate,
+    DouloiProject,
+    FIELD_CLASSES,
+    UserCodeBlock,
+    UserConstant,
+    UserIncludeFile,
+    UserVariable,
+    _extract_code_header,
+    strip_syntax_sugar,
+)
 
 # ---------------------------------------------------------------------------
 # DSM / JSON Validation & Auto-Fix Engine
@@ -384,23 +398,6 @@ def validate_project(
     strict_refs: bool = False,
 ) -> ValidationReport:
     """Comprehensively validate (and optionally auto-fix) a DouloiProject before or after conversion."""
-    from dsm_decompiler import (
-        BLOCK_CLASSES,
-        BaseControl,
-        BlockGap,
-        BlockNode,
-        ControlBitmapPart,
-        ControlEditor,
-        ControlListBox,
-        ControlPlate,
-        FIELD_CLASSES,
-        UserCodeBlock,
-        UserConstant,
-        UserIncludeFile,
-        UserVariable,
-        _extract_code_header,
-        strip_syntax_sugar,
-    )
     report = ValidationReport()
 
     def _fix_or_err(code: str, location: str, message: str, hint: str, fix_fn: Callable[[], None]) -> None:

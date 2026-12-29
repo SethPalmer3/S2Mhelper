@@ -1,4 +1,4 @@
-"""Automated 6-group verification suite for the `snap2motion` Python SDK."""
+"""Automated 9-group verification suite for the `snap2motion` Python SDK."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -510,6 +510,170 @@ def test_8_unified_loader_cli_and_dedup() -> None:
     print("[PASS] Test 8: Unified S2Mhelper dedup, universal loader & s2m CLI across Python SDK projects")
 
 
+def test_9_strict_layered_dag_no_circular_dependencies() -> None:
+    """Enforce a strict 5-layer downward-only DAG with zero circular imports across S2Mhelper."""
+    import ast
+    import dsm_decompiler
+    import dsm_tools
+    import dsm_tools.ast as dsm_ast
+    import snap2motion.verifier as s2m_verifier
+    import ui_host.bridge_client as uh_bridge
+    import verify_project as vp_cli
+
+    s2m_root = Path(__file__).resolve().parent.parent.parent
+
+    def _module_name_for(py_path: Path) -> str:
+        rel = py_path.relative_to(s2m_root).with_suffix("")
+        parts = list(rel.parts)
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        return ".".join(parts)
+
+    def _layer_for(mod: str) -> int:
+        if mod == "dsm_tools.ast":
+            return 0
+        if mod in {
+            "douloi_compiler.enc",
+            "douloi_compiler.lexer",
+            "douloi_compiler.symbols",
+            "douloi_compiler.arm_thumb2",
+            "douloi_compiler.compiler",
+        }:
+            return 0
+        if mod in {
+            "douloi_compiler",
+            "douloi_compiler.project_codegen",
+            "dsm_tools",
+            "dsm_tools.validator",
+            "dsm_tools.workspace",
+            "dsm_tools.trimmer",
+        }:
+            return 1
+        if mod == "snap2motion" or mod.startswith("snap2motion."):
+            return 2
+        if mod == "ui_host" or mod.startswith("ui_host."):
+            return 3
+        if mod in {"dsm_decompiler", "dsm_compiler", "verify_project", "s2m"}:
+            return 4
+        raise AssertionError(f"Unassigned module in DAG layer map: {mod}")
+
+    # Collect all non-test, non-example Python modules under S2Mhelper
+    mod_to_file: dict[str, Path] = {}
+    for py_path in sorted(s2m_root.rglob("*.py")):
+        rel_parts = py_path.relative_to(s2m_root).parts
+        if "__pycache__" in rel_parts or any(p.startswith(".") for p in rel_parts):
+            continue
+        if "tests" in rel_parts or "examples" in rel_parts:
+            continue
+        mod = _module_name_for(py_path)
+        mod_to_file[mod] = py_path
+
+    known_mods = set(mod_to_file)
+    edges: dict[str, set[str]] = {m: set() for m in known_mods}
+
+    for mod, py_path in mod_to_file.items():
+        is_pkg = py_path.name == "__init__.py"
+        pkg_parts = mod.split(".") if is_pkg else mod.split(".")[:-1]
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    target = alias.name
+                    while target:
+                        if target in known_mods:
+                            edges[mod].add(target)
+                            break
+                        if "." not in target:
+                            break
+                        target = target.rsplit(".", 1)[0]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    up = node.level - 1
+                    if up > len(pkg_parts):
+                        continue
+                    base_parts = pkg_parts[: len(pkg_parts) - up] if up else list(pkg_parts)
+                    if node.module:
+                        base_parts.extend(node.module.split("."))
+                    base = ".".join(base_parts)
+                else:
+                    base = node.module or ""
+
+                # Check imported child symbols first (e.g. `from . import ast`), then base module
+                candidates: list[str] = []
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    child = f"{base}.{alias.name}" if base else alias.name
+                    if child in known_mods:
+                        candidates.append(child)
+                if base in known_mods:
+                    candidates.append(base)
+                elif not candidates:
+                    # Walk up dotted module name to match enclosing package/module
+                    cur = base
+                    while cur and "." in cur:
+                        cur = cur.rsplit(".", 1)[0]
+                        if cur in known_mods:
+                            candidates.append(cur)
+                            break
+                for target in candidates:
+                    edges[mod].add(target)
+
+    # 1. Verify strict downward layer ordering (no upward imports)
+    layer_violations: list[str] = []
+    for src, targets in sorted(edges.items()):
+        src_layer = _layer_for(src)
+        for dst in sorted(targets):
+            dst_layer = _layer_for(dst)
+            if dst_layer > src_layer:
+                layer_violations.append(f"{src} (L{src_layer}) -> {dst} (L{dst_layer})")
+    assert not layer_violations, "Upward layer violations:\n  " + "\n  ".join(layer_violations)
+
+    # 2. Verify zero cycles (including intra-package & lazy imports) via 3-color DFS
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color: dict[str, int] = {m: WHITE for m in known_mods}
+    stack: list[str] = []
+    cycles: list[str] = []
+
+    def _dfs(node: str) -> None:
+        color[node] = GRAY
+        stack.append(node)
+        for nxt in sorted(edges[node]):
+            if color[nxt] == GRAY:
+                idx = stack.index(nxt)
+                cycles.append(" -> ".join(stack[idx:] + [nxt]))
+            elif color[nxt] == WHITE:
+                _dfs(nxt)
+        stack.pop()
+        color[node] = BLACK
+
+    for m in sorted(known_mods):
+        if color[m] == WHITE:
+            _dfs(m)
+    assert not cycles, "Circular import cycle(s) detected:\n  " + "\n  ".join(cycles)
+
+    # 3. Verify canonical single-source-of-truth identities
+    assert s2m.BlockNode is dsm_tools.BlockNode
+    assert s2m.BlockNode is dsm_ast.BlockNode
+    assert s2m.BlockField is dsm_tools.BlockField
+    assert s2m.BlockGap is dsm_tools.BlockGap
+    assert ui_host_ok(uh_bridge.MotionBridgeClient, s2m.Bridge32MotionDll)
+    assert dsm_decompiler.DouloiProject is dsm_tools.DouloiProject
+    assert dsm_decompiler.DouloiProject is dsm_ast.DouloiProject
+    assert vp_cli.verify_project is s2m_verifier.verify_project
+
+    edge_count = sum(len(v) for v in edges.values())
+    print(
+        f"[PASS] Test 9: Strict 5-layer DAG verified "
+        f"({len(known_mods)} modules, {edge_count} edges, 0 cycles, 0 upward violations)"
+    )
+
+
+def ui_host_ok(left: object, right: object) -> bool:
+    return left is right
+
+
 def run_all_tests() -> int:
     tests = [
         test_1_project_authoring_and_validation,
@@ -520,6 +684,7 @@ def run_all_tests() -> int:
         test_6_compile_write_attach_without_compile_and_mailbox,
         test_7_render_window_mouse_coordinates,
         test_8_unified_loader_cli_and_dedup,
+        test_9_strict_layered_dag_no_circular_dependencies,
     ]
     for fn in tests:
         fn()

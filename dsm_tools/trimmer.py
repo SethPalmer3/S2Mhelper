@@ -40,10 +40,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from dsm_decompiler import DouloiProject
+from .ast import DouloiProject
 
 # Snap2Motion runtime / lifecycle hooks that must always be treated as live roots
 _LIFECYCLE_ROOT_NAMES: frozenset[str] = frozenset({

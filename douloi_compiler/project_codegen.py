@@ -5,7 +5,7 @@ Faithfully reproduces Snap2Motion.exe's project compilation pipeline:
   - TControlPlate.GenerateObjectPascalFile @ 0x0074b9b4 (source.aut)
   - TAxisGroup, TNamedIO, TControl*, TUser*, and TBlock* code generators.
 
-Consumes `DouloiProject` objects produced by `dsm_decompiler.py`.
+Consumes `DouloiProject` objects produced by `dsm_tools.ast` (also re-exported by `dsm_decompiler.py`).
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -55,6 +55,7 @@ def generate_standard_aut(
     compile_to_flash: bool = False,
     standard_inc_name: str = "standard.inc",
     include_extra_inc: bool = True,
+    override_network_inc: str | None = None,
 ) -> str:
     """Generate standard.aut matching Snap2Motion.exe CompileStandard @ 0x0079a990."""
     lines: list[str] = ["{Generated standard.aut from Snap2Motion project}"]
@@ -70,7 +71,8 @@ def generate_standard_aut(
     if standard_inc_name.strip():
         lines.append(f"{{$I {standard_inc_name.strip()}}}")
     if include_extra_inc:
-        extra_inc = getattr(project.footer, "extra_text", "").strip()
+        raw_extra = override_network_inc if override_network_inc is not None else getattr(project.footer, "extra_text", "")
+        extra_inc = (raw_extra or "").strip()
         if extra_inc and extra_inc.lower().endswith((".enc", ".inc", ".pas", ".aut")):
             lines.append(f"{{$I {extra_inc}}}")
     return "\n".join(l for l in lines if l is not None) + "\n"
@@ -136,17 +138,20 @@ def _block_header_code(node: Any) -> str:
     return "".join(_field_to_pascal(f) for f in node.fields).strip()
 
 
-def _reconstruct_block_stream_pascal(block_stream: list[Any], plate_name: str) -> tuple[list[str], list[str], list[str]]:
+def _reconstruct_block_stream_pascal(
+    block_stream: list[Any], plate_name: str
+) -> tuple[list[str], list[str], list[str], list[tuple[str, str]]]:
     """Reconstruct Douloi Pascal procedures from a control's pre-order graphical `block_stream`.
 
-    Returns (forward_decls, proc_bodies, setup_or_autostart_names).
+    Returns `(forward_decls, proc_bodies, setup_or_autostart_names, on_event_triggers)`.
     """
     if not block_stream:
-        return [], [], []
+        return [], [], [], []
 
     forwards: list[str] = []
     bodies: list[str] = []
     special_procs: list[str] = []
+    on_event_triggers: list[tuple[str, str]] = []
 
     i = 0
     n = len(block_stream)
@@ -255,6 +260,8 @@ def _reconstruct_block_stream_pascal(block_stream: list[Any], plate_name: str) -
             if item.class_name == "TBlock_OnEvent":
                 on_event_idx += 1
                 proc_name = f"OnEventActions_{on_event_idx}"
+                condition_expr = _block_header_code(item) or "false"
+                on_event_triggers.append((condition_expr, f"{plate_name}.{proc_name}"))
             else:
                 proc_name = _block_header_code(item) or f"BlockProc_{i}"
                 # Sanitize to valid identifier
@@ -279,11 +286,24 @@ def _reconstruct_block_stream_pascal(block_stream: list[Any], plate_name: str) -
         else:
             i += 1
 
-    return forwards, bodies, special_procs
+    return forwards, bodies, special_procs, on_event_triggers
 
 
-def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> str:
-    """Generate source.aut from a `dsm_decompiler.DouloiProject` matching Snap2Motion.exe."""
+reconstruct_block_stream_pascal = _reconstruct_block_stream_pascal
+
+
+def generate_source_aut(
+    project: Any,
+    include_standard_stubs: bool = False,
+    *,
+    extra_init_statements: list[str] | None = None,
+    extra_event_triggers: list[tuple[str, str]] | None = None,
+    include_event_dispatcher: bool = True,
+    include_idle_event_dispatcher: bool = True,
+    use_builtin_event_recover: bool = False,
+) -> str:
+    """Generate source.aut from a `dsm_tools.DouloiProject` matching Snap2Motion.exe."""
+    del include_standard_stubs  # retained for backwards-compatible signature
     lines: list[str] = [
         "{Source from Snap2Motion}",
         "",
@@ -346,6 +366,7 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
     autostart_last_calls: list[str] = []
     autoinit_calls: list[str] = []
     plate_init_assigns: list[str] = []
+    on_event_entries: list[tuple[str, str]] = []
 
     def emit_control_member(ctrl: Any, parent_path: str, indent: str) -> list[str]:
         clines: list[str] = []
@@ -434,7 +455,8 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
                     autoinit_calls.append(f"  {full_path}.AutoInitialize;")
 
             # Graphical blocks attached to this plate
-            bfwds, bbodies, bspecial = _reconstruct_block_stream_pascal(ctrl.block_stream, full_path)
+            bfwds, bbodies, bspecial, bevents = _reconstruct_block_stream_pascal(ctrl.block_stream, full_path)
+            on_event_entries.extend(bevents)
             for fw in bfwds:
                 # Avoid duplicate forward if already declared in text procedures
                 pnm = fw.strip().split()[1].rstrip(";").upper()
@@ -486,7 +508,8 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
                 clines.append(f"{indent}  {hdr}")
                 all_method_bodies.append(_qualify_proc_source(src, full_path))
                 all_method_bodies.append("")
-            bfwds, bbodies, _ = _reconstruct_block_stream_pascal(ctrl.block_stream, full_path)
+            bfwds, bbodies, _, bevents = _reconstruct_block_stream_pascal(ctrl.block_stream, full_path)
+            on_event_entries.extend(bevents)
             for fw in bfwds:
                 clines.append(f"{indent}{fw}")
             all_method_bodies.extend(bbodies)
@@ -495,6 +518,9 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
 
     for ctrl in project.controls:
         lines.extend(emit_control_member(ctrl, "", ""))
+
+    if extra_event_triggers:
+        on_event_entries.extend(extra_event_triggers)
 
     # 4. Out-of-line method bodies
     lines.extend(all_method_bodies)
@@ -506,19 +532,61 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
         *[f"  while TaskPresent(TaskAddr({t})) do Yield;" for t in autostart_calls],
         "  end;",
         "",
-        "procedure OnEventDispatcher;",
-        "  begin",
-        "  while true do",
-        "    begin",
-        "    try",
-        "      begin",
-        "      Yield;",
-        "      end",
-        "    recover",
-        "      HandleOnEventDispatcherFault(EscapeCode);",
-        "    end;",
-        "  end;",
-        "",
+    ])
+
+    emit_active_dispatcher = include_event_dispatcher and bool(on_event_entries)
+    emit_idle_dispatcher = include_event_dispatcher and not on_event_entries and include_idle_event_dispatcher
+    if emit_active_dispatcher:
+        state_decls = [f"  var _ev_prev_{idx}:boolean;" for idx in range(len(on_event_entries))]
+        state_decls.extend(f"  var _ev_cur_{idx}:boolean;" for idx in range(len(on_event_entries)))
+        loop_checks: list[str] = []
+        for idx, (condition_expr, handler_path) in enumerate(on_event_entries):
+            loop_checks.extend([
+                f"      _ev_cur_{idx}:=({condition_expr});",
+                f"      if _ev_cur_{idx} and (not _ev_prev_{idx}) then",
+                f"        BeginTask(TaskAddr({handler_path}));",
+                f"      _ev_prev_{idx}:=_ev_cur_{idx};",
+            ])
+        recover_lines = (
+            ["      begin", "      Yield;", "      end;"]
+            if use_builtin_event_recover
+            else ["      HandleOnEventDispatcherFault(EscapeCode);"]
+        )
+        lines.extend([
+            "procedure OnEventDispatcher;",
+            *state_decls,
+            "  begin",
+            "  while true do",
+            "    begin",
+            "    try",
+            "      begin",
+            *loop_checks,
+            "      Yield;",
+            "      end",
+            "    recover",
+            *recover_lines,
+            "    end;",
+            "  end;",
+            "",
+        ])
+    elif emit_idle_dispatcher:
+        lines.extend([
+            "procedure OnEventDispatcher;",
+            "  begin",
+            "  while true do",
+            "    begin",
+            "    try",
+            "      begin",
+            "      Yield;",
+            "      end",
+            "    recover",
+            "      HandleOnEventDispatcherFault(EscapeCode);",
+            "    end;",
+            "  end;",
+            "",
+        ])
+
+    lines.extend([
         "procedure AutostartAll;",
         "  begin",
         f"  SetSampleRate({project.footer.sample_rate});",
@@ -569,6 +637,15 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
             lines.append(f"  {ag.name}.SetDecel({_format_pascal_number(str(ag.default_decel))});")
             lines.append(f"  {ag.name}.SetCoordinateInversion({'TRUE' if ag.invert_coords else 'FALSE'});")
             lines.append("  yield;")
+        else:
+            axis_args = ", ".join(f"Axis[{max(1, ch)}]" for ch in ag.int_params[2 : 2 + n_axes])
+            lines.append(f"  {ag.name}.Initialize({axis_args});")
+            lines.append(f"  {ag.name}.SetCountsPerUserUnit({_format_pascal_number(str(ag.counts_per_unit))});")
+            lines.append(f"  {ag.name}.SetSpeed({_format_pascal_number(str(ag.default_speed))});")
+            lines.append(f"  {ag.name}.SetAccel({_format_pascal_number(str(ag.default_accel))});")
+            lines.append(f"  {ag.name}.SetDecel({_format_pascal_number(str(ag.default_decel))});")
+            lines.append(f"  {ag.name}.SetCoordinateInversion({'TRUE' if ag.invert_coords else 'FALSE'});")
+            lines.append("  yield;")
 
     # Named IO initialization calls (including distributed responders)
     for io in project.named_ios:
@@ -591,13 +668,20 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
         lines.append("  yield;")
 
     lines.extend(plate_init_assigns)
+    if extra_init_statements:
+        lines.extend(extra_init_statements)
     lines.extend(autoinit_calls)
     lines.extend(setup_calls)
     for t in autostart_calls:
         lines.append(f"  BeginTask(TaskAddr({t}));")
-    for t in autostart_last_calls:
-        lines.append(f"  BeginTask(TaskAddr({t}));")
+    if emit_active_dispatcher:
+        lines.append("  BeginTask(TaskAddr(OnEventDispatcher));")
+    if autostart_last_calls:
+        lines.append("  WaitForOtherAutostartsToFinish;")
+        for t in autostart_last_calls:
+            lines.append(f"  BeginTask(TaskAddr({t}));")
 
+    root_setup_target = f"{project.controls[0].name}.Setup;" if project.controls else "Main.Setup;"
     lines.extend([
         "  end;",
         "",
@@ -609,7 +693,7 @@ def generate_source_aut(project: Any, include_standard_stubs: bool = False) -> s
         "procedure FlashAutostartAll;",
         "  begin",
         "  AutostartAll;",
-        "  Main.Setup;",
+        f"  {root_setup_target}",
         "  end;",
         "",
     ])
@@ -654,6 +738,7 @@ def generate_project_pascal(
     compile_to_flash: bool = False,
     standard_inc_name: str = "standard.inc",
     include_extra_inc: bool = True,
+    override_network_inc: str | None = None,
 ) -> GeneratedProjectSource:
     """Generate both `standard.aut` and `source.aut` for a parsed `DouloiProject`."""
     profile = TARGET_PROFILES[target.lower()] if isinstance(target, str) else target
@@ -664,6 +749,7 @@ def generate_project_pascal(
             compile_to_flash,
             standard_inc_name,
             include_extra_inc=include_extra_inc,
+            override_network_inc=override_network_inc,
         ),
         source_aut=generate_source_aut(project),
     )

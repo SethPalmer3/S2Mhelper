@@ -11,9 +11,9 @@ Part of the unified [S2Mhelper toolkit](../README.md) (see also the [full docume
 | **Concurrent Multi-Tasking RTOS** | Run up to 64 concurrent tasks identically to Douloi Pascal (`begin_task`, `abort_task`, `task_present`, `wait_for_task`, `wait_until`, `shutdown_tasks`, `delay`, `yield_task`, `escape`, `escape_code`, `try ... except EscapeError`). |
 | **UI Framework Integrations** | Bind any custom UI library (`CustomWidgetBinder` / `CallbackControlAdapter`), PySide6/PyQt6/PyQt5 (`QtWidgetBinder`), or existing Tkinter widgets (`TkWidgetBinder`), or embed `TkProjectFrame`. |
 | **Native Tkinter Desktop Host** | Launch `project.launch_tk()` (`TkSnap2MotionApp`) with Cartesian 2D plate canvas drawing, lazy empty-plate materialization, popup tabs, `Prompter`, non-blocking `Confirm Prompts`, thread-safe worker marshalling (`TkMainThreadBridge` / `ThreadSafeTkAdapterProxy`), non-destructive `Treeview` inspector (`TkRuntimeInspector` / `sync_treeview_rows`), live placement coordinate HUD (`show_coords=True` / `--show-coords`), minimal operator mode (`attach_only=True` / `--attach-only`), offline simulator, compile/write, and fast attach. |
-| **Compiler, Verifier & Workspace Interop** | Convert seamlessly between `snap2motion.Project` and `dsm_decompiler.DouloiProject` (`to_douloi_project`, `from_douloi_project`, `save_json`, `from_json`, `export_workspace`, `from_workspace`), compile offline to ARMv7E-M Thumb-2 (`compile_offline()`), run multi-stage verification (`verify()`), and load `.py` / `module:factory` / `.dsm` / `.json` / split workspace projects via `load_sdk_project()` / `load_douloi_project()`. |
+| **Compiler, Verifier & Workspace Interop** | Convert in-memory between `snap2motion.Project` and `dsm_tools.DouloiProject` (`to_douloi_project`, `from_douloi_project`, `save_json`, `from_json`, `export_workspace`, `from_workspace`), compile offline to ARMv7E-M Thumb-2 (`compile_offline()`), run multi-stage verification (`verify()` via `snap2motion.verifier`), and load `.py` / `module:factory` / `.dsm` / `.json` / split workspace projects via `load_sdk_project()` / `load_douloi_project()`. |
 | **Native Compile & Fast Attach** | Single shared hardware core (`snap2motion.hardware.*`, re-exported by `ui_host/`). Compile & write to Flash/RAM via `MotionLib32.dll` (32-bit Windows `ctypes`, 64-bit Windows `MotionBridge32.exe`, or Linux `libMotionLib32.so`), and **Attach Without Compile** (`keep_running=True` or `False`) using `.symcache.json` / `SymbolTree.lst`, alias handle poking, live RAM hydration, and dirty-flag invalidation. |
-| **Bidirectional `.DSM` v1.41 Codec** | Save Python-built projects directly to `.DSM` files for `Snap2Motion.exe`, or load existing `.DSM` projects into Python. |
+| **Bidirectional `.DSM` v1.41 Codec** | Single canonical AST/parser (`dsm_tools.ast`) & codegen (`douloi_compiler.project_codegen`) shared across the entire toolkit. `snap2motion.blocks` re-exports `BlockNode`/`BlockField`/`BlockGap` alongside `GraphicalBlockBuilder`, `snap2motion.dsm_codec` translates in memory with `DouloiProject`, and `snap2motion.codegen` delegates directly to `douloi_compiler.project_codegen`. |
 
 ## Quick Start
 
@@ -77,10 +77,10 @@ Also see the core toolkit docs in [../docs/](../docs/) for compiler internals, D
 
 ## Examples & Unified CLI (`s2m` / `python3 -m snap2motion`)
 
-`python3 -m snap2motion` delegates directly to the unified `s2m` CLI (with legacy aliases `validate` → `check` and `export-dsm` → `convert --format dsm`):
+`python3 -m snap2motion` runs `snap2motion.cli` directly (with legacy aliases `validate` → `check` and `export-dsm` → `convert --format dsm`), while `s2m.py` is a thin Layer-4 wrapper that injects the classic `ui_host.dsm_ui_app` runner. The whole repository enforces a strict 5-layer cycle-free DAG tested by `test_9_strict_layered_dag_no_circular_dependencies`:
 
 ```bash
-# Run all 3 automated test suites (compiler/decompiler, UI host, and 8-group Python SDK suite)
+# Run all 3 automated test suites (compiler/decompiler, UI host, and 9-group Python SDK suite)
 python3 s2m.py test
 python3 -m snap2motion test
 

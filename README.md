@@ -5,7 +5,7 @@ A clean-room, zero-dependency Python toolkit for authoring, simulating, compilin
 - **Pure-Python Project Authoring SDK (`snap2motion/`)**: Build full Snap2Motion projects completely in Python (axes, distributed I/O, plates, buttons/statics/editors/listboxes, Python-to-Douloi-Pascal transpiler, cooperative multi-tasking runtime, Qt/Custom/Tk widget binders, live placement coordinate overlay `--show-coords`, thread-safe Tkinter marshalling, non-destructive `Treeview` inspector, and declarative Fast-Attach hooks).
 - **Unified CLI (`s2m.py` / `s2m` / `python3 -m snap2motion`)**: One consistent interface with sub-verbs working across `.py` (`my_app.py` or `path/to/app.py:build_project`), `.DSM`, `.json`, and Git-friendly split workspaces.
 - **Douloi Pascal Compiler (`douloi_compiler/`)**: Reimplementation of `Snap2Motion.exe` codegen and `MotionLib32.dll`'s ARMv7E-M Thumb-2 compiler with proactive `[Snap2Motion quirk]` diagnostics and standalone built-in definitions (compiles on Linux/macOS even without Windows `standard.inc`).
-- **`.DSM` Decompiler, Validator & Split Workspace (`dsm_decompiler.py`, `dsm_tools/`)**: Bidirectional `.DSM` ↔ JSON ↔ `code/*.pas` workspace conversion with automatic format validation, auto-repair, and strict round-trip verification.
+- **`.DSM` Decompiler, Validator & Split Workspace (`dsm_tools/`, `dsm_decompiler.py`)**: Bidirectional `.DSM` ↔ JSON ↔ `code/*.pas` workspace conversion backed by the Layer-0 `dsm_tools/ast.py` core, with automatic format validation, auto-repair, and strict round-trip verification.
 - **Fast-Attach Custom UI Host & Offline Simulator (`ui_host/`, `snap2motion/ui/`)**: Standalone Tkinter GUI with offline simulation, minimal `--attach-only` operator mode, live `--show-coords` placement HUD, and ~1–2 second Fast-Attach to already-flashed controllers.
 
 ---
@@ -105,27 +105,32 @@ python3 s2m.py test
 
 ```text
 S2Mhelper/
-├── s2m.py                           # Unified CLI entrypoint (also invoked by `python3 -m snap2motion`)
+├── s2m.py                           # Layer 4: Thin CLI entrypoint delegating to snap2motion.cli (+ ui_host launcher)
+├── dsm_compiler.py                  # Layer 4: Standalone ARM Thumb-2 compiler CLI (delegates to snap2motion.cli)
+├── dsm_decompiler.py                # Layer 4: CLI wrapper & re-exports from dsm_tools / dsm_tools.ast
+├── verify_project.py                # Layer 4: CLI wrapper & re-exports from snap2motion.verifier
 ├── pyproject.toml                   # Package metadata (`snap2motion-toolkit` v1.1.0)
-├── dsm_compiler.py                  # Standalone ARM Thumb-2 compiler CLI
-├── dsm_decompiler.py                # Core .DSM/.JSON AST, parser & serializer
-├── verify_project.py                # Multi-stage pre-flight verifier & symcache builder
-├── snap2motion/                     # Canonical Python SDK + shared hardware/UI core
-│   ├── models.py, blocks.py, controls.py, transpiler.py, codegen.py, dsm_codec.py
+├── ui_host/                         # Layer 3: .DSM UI host & offline simulator (re-exports snap2motion core)
+│   ├── MotionBridge32.cs / .exe     # 32-bit x86 bridge to MotionLib32.dll
+│   ├── dsm_ui_app.py                # Classic .DSM UI host (supports --attach-only)
+│   ├── offline_sim.py, sim_parser.py, sim_inspector.py
+│   └── bridge_client.py, mailbox_service.py, symbol_cache.py, tk_adapters.py  # thin shims -> snap2motion
+├── snap2motion/                     # Layer 2: Canonical Python SDK + shared hardware/UI/CLI/verifier core
+│   ├── models.py, controls.py, transpiler.py
+│   ├── blocks.py                    # Re-exports dsm_tools.ast block AST + GraphicalBlockBuilder
+│   ├── dsm_codec.py                 # In-memory Project <-> dsm_tools.DouloiProject translator
+│   ├── codegen.py                   # Delegates Pascal generation to douloi_compiler.project_codegen
 │   ├── project.py                   # Project builder (.to_douloi_project, .compile_offline, .verify, .launch_tk)
 │   ├── loader.py                    # Universal loader (.py / mod:attr / .dsm / .json / workspace)
+│   ├── verifier.py                  # Multi-stage pre-flight verifier & symcache builder (no ui_host deps)
+│   ├── cli.py                       # Unified CLI implementation (invoked by s2m.py & `python3 -m snap2motion`)
 │   ├── hardware/                    # Single source of truth: dll_client, mailbox, symcache, session, bridge/
 │   ├── runtime/                     # Virtual hardware, cooperative task scheduler, Pascal interpreter
 │   ├── ui/                          # Headless/Qt/Custom/Tk binders, tk_thread_bridge, tk_inspector, tk_host
 │   ├── examples/                    # Runnable SDK example projects
 │   └── tests/test_snap2motion_sdk.py
-├── douloi_compiler/                 # Pure-Python Douloi Pascal -> ARM Thumb-2 compiler
-├── dsm_tools/                       # validator.py, workspace.py, trimmer.py
-├── ui_host/                         # .DSM UI host & offline simulator (re-exports snap2motion hardware/UI core)
-│   ├── MotionBridge32.cs / .exe     # 32-bit x86 bridge to MotionLib32.dll
-│   ├── dsm_ui_app.py                # Classic .DSM UI host (supports --attach-only)
-│   ├── offline_sim.py, sim_parser.py, sim_inspector.py
-│   └── bridge_client.py, mailbox_service.py, symbol_cache.py, tk_adapters.py  # thin shims -> snap2motion
+├── douloi_compiler/                 # Layer 0–1: Pure-Python Douloi Pascal -> ARM Thumb-2 compiler & project_codegen
+├── dsm_tools/                       # Layer 0–1: ast.py (Layer 0, stdlib-only), validator.py, workspace.py, trimmer.py
 ├── tests/
 │   ├── test_compiler.py
 │   └── test_ui_host.py
@@ -133,6 +138,8 @@ S2Mhelper/
     ├── 01..08_*.md
     └── python_sdk/01..05_*.md
 ```
+
+> **Strict 5-Layer Architecture (Cycle-Free DAG)**: `L0 (dsm_tools.ast, douloi_compiler core)` ← `L1 (douloi_compiler.project_codegen, dsm_tools.{validator,workspace,trimmer})` ← `L2 (snap2motion/*)` ← `L3 (ui_host/*)` ← `L4 (s2m.py, dsm_decompiler.py, dsm_compiler.py, verify_project.py)`. Enforced automatically by `test_9_strict_layered_dag_no_circular_dependencies` in [test_snap2motion_sdk.py](snap2motion/tests/test_snap2motion_sdk.py).
 
 ---
 

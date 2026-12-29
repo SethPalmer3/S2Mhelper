@@ -1,6 +1,8 @@
-# 07 — `.DSM` Project Decompiler & Validator (`dsm_decompiler.py`)
+# 07 — `.DSM` Project Decompiler & Validator (`dsm_tools/`, `dsm_decompiler.py`)
 
-This document explains how to use `dsm_decompiler.py` from the CLI or Python, how Snap2Motion's native `.DSM` format is parsed and serialized, how the module's code and dataclasses are structured, and how its built-in validator and auto-fixer protect `.DSM` and `.json` projects against corruption and Douloi Pascal errors.
+This document explains how to use `dsm_decompiler.py` (and the underlying `dsm_tools` package) from the CLI or Python, how Snap2Motion's native `.DSM` format is parsed and serialized, how the Layer-0/Layer-1 modules and dataclasses are structured, and how the built-in validator and auto-fixer protect `.DSM` and `.json` projects against corruption and Douloi Pascal errors.
+
+> **Layered Architecture**: The pure-stdlib AST, parser, serializer, and JSON codec live in **`dsm_tools/ast.py`** (Layer 0). Validation (`dsm_tools/validator.py`), split/merge workspaces (`dsm_tools/workspace.py`), and trimming (`dsm_tools/trimmer.py`) live in Layer 1 and import strictly downward from `dsm_tools.ast`. `dsm_tools/__init__.py` wires the `DouloiProject` convenience hooks via `ClassVar`s, and `dsm_decompiler.py` (Layer 4) is a thin CLI wrapper re-exporting the same canonical classes (`dsm_decompiler.DouloiProject is dsm_tools.DouloiProject`).
 
 ---
 
@@ -11,7 +13,7 @@ Snap2Motion stores every project in a line-oriented, `latin-1` CRLF text file (`
 `dsm_decompiler.py` solves this by providing:
 
 1. **Bidirectional `.DSM` ↔ JSON ↔ Split `.pas` Workspace conversion**: Decompiles any supported `.DSM` file into either a single UTF-8 JSON file or a Git-friendly split workspace (`project.json` + one `.pas` file per plate under `code/`) and recompiles edits back into exact Snap2Motion-compatible `.DSM` format.
-2. **Programmatic Python AST**: Exposes the full project tree (`DouloiProject`) used by `dsm_compiler.py`, `verify_project.py`, `douloi_compiler/project_codegen.py`, `ui_host/dsm_ui_app.py`, and `ui_host/offline_sim.py`.
+2. **Programmatic Python AST**: Exposes the full project tree (`dsm_tools.DouloiProject`, re-exported by `dsm_decompiler`) used directly by `snap2motion.dsm_codec`, `snap2motion.blocks`, `snap2motion.verifier`, `douloi_compiler/project_codegen.py`, `ui_host/dsm_ui_app.py`, and `ui_host/offline_sim.py`.
 3. **Automatic validation & safe auto-fixing**: On every conversion, validates structural counts, block-stream sentinels, `TBitmapPart` pixel arrays, Douloi Pascal block balance, forward declarations, dangling control references, and Snap2Motion compiler quirks — auto-repairing safe count/marker mismatches and throwing a verbose `DSMValidationError` (with `How to fix:` hints) when a problem cannot be guessed safely.
 4. **Strict round-trip self-check**: Re-parses generated `.DSM` output in `strict=True` mode before writing to disk to guarantee `Snap2Motion.exe` can load it cleanly.
 
@@ -93,9 +95,9 @@ When you run `python s2m.py split project.dsm project_ws`:
   ```
 - Merging an unmodified workspace back with `--merge` is **byte-for-byte identical** to the original `.DSM`. If you rename a procedure inside a `.pas` file, `--merge` automatically synchronizes `defined_name` and `type_code_block` before validating and running the strict round-trip check.
 
-### Pre-Flight Verifier (`verify_project.py`)
+### Pre-Flight Verifier (`snap2motion/verifier.py`, `verify_project.py`)
 
-`verify_project.py` chains up to four verification layers into a single command (accepting `.py` / `module:factory`, `.dsm`, `.json`, or a `--split` workspace directory):
+`snap2motion/verifier.py` (Layer 2; wrapped by the Layer-4 CLI `verify_project.py` and `s2m verify`) chains up to four verification layers into a single command (accepting `.py` / `module:factory`, `.dsm`, `.json`, or a `--split` workspace directory):
 
 0. **Stage 0 (`snap2motion.Project.validate()`, `.py` inputs only)**: Validates Python SDK declarations, identifiers, and Python-to-Douloi-Pascal transpilation before converting to `DouloiProject`.
 1. **Stage 1 (`dsm_decompiler.py`)**: Structural validation, Pascal syntax/forward checks, and strict round-trip parse.
@@ -211,34 +213,35 @@ Version 1.41                      # Snap2Motion version string
 
 ---
 
-## 5. Code Structure of `dsm_decompiler.py`
+## 5. Code Structure of `dsm_tools/` & `dsm_decompiler.py`
 
 ```mermaid
 flowchart LR
-    subgraph Parsing & Formatting
+    subgraph L0["Layer 0: dsm_tools/ast.py (stdlib only)"]
         LR["LineReader<br/>parse_bool / format_pascal_float / parse_ref_line"]
-    end
-    subgraph Data Models
         HW["AxisGroup & NamedIO"]
         DD["DefinedDataItem<br/>UserVariable / UserConstant /<br/>UserCodeBlock / UserIncludeFile"]
         BLK["BlockNode / BlockField / BlockGap"]
-        CTL["BaseControl<br/>ControlPlate / Button / Static /<br/>Editor / ListBox"]
+        CTL["BaseControl<br/>ControlPlate / Button / Static /<br/>Editor / ListBox / BitmapPart"]
         ROOT["DouloiProject & ProjectFooter"]
+        JSON["_restore / _restore_control /<br/>_restore_defined / _restore_block"]
+        LR --> HW & DD & BLK & CTL --> ROOT
+        JSON --> ROOT
     end
-    subgraph Validation & Auto-Fix
+    subgraph L1["Layer 1: dsm_tools/{validator,workspace,trimmer}.py"]
         TOK["_tokenize_pascal<br/>_parse_code_block_signature<br/>_check_pascal_syntax"]
         VAL["validate_project<br/>ValidationReport / DSMValidationError"]
+        WS["export_workspace / import_workspace"]
+        TRM["trim_project / TrimReport"]
+        TOK --> VAL
     end
-    subgraph JSON & CLI
-        JSON["_restore / _restore_control /<br/>_restore_defined / _restore_block"]
-        CLI["main() CLI<br/>--check / --no-fix / --strict / --in-place"]
+    subgraph L4["Layer 4: dsm_decompiler.py"]
+        CLI["main() CLI + re-exports<br/>--check / --no-fix / --strict / --in-place"]
     end
 
-    LR --> HW & DD & BLK & CTL --> ROOT
-    ROOT --> VAL
-    TOK --> VAL
-    JSON --> ROOT
-    CLI --> ROOT & VAL
+    L1 --> L0
+    L4 --> L1
+    L4 --> L0
 ```
 
 ### Section-by-Section Code Map

@@ -4,12 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING
-
+from .ast import DouloiProject, _extract_code_header
 from .validator import DSMValidationError, ValidationReport
-
-if TYPE_CHECKING:
-    from dsm_decompiler import DouloiProject
 
 # ---------------------------------------------------------------------------
 # Split / Merge Git-Friendly Workspace (.json + per-plate code/*.pas)
@@ -159,7 +155,6 @@ def _parse_workspace_pas_file(pas_path: Path) -> dict[str, str]:
 
 def import_workspace(workspace_dir: str | Path) -> DouloiProject:
     """Reconstruct a DouloiProject from a split workspace (`project.json` + `code/*.pas`)."""
-    from dsm_decompiler import DouloiProject, _extract_code_header
     root = Path(workspace_dir)
     manifest = root / "project.json"
     if not manifest.is_file():

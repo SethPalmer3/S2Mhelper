@@ -1,6 +1,6 @@
 # 01 — Compiler Architecture & Internals
 
-This document explains how the original Snap2Motion toolchain compiles a project and how the Python reimplementation (`douloi_compiler` + `dsm_compiler.py` + `dsm_decompiler.py` + `snap2motion`) mirrors every stage.
+This document explains how the original Snap2Motion toolchain compiles a project and how the Python reimplementation (`douloi_compiler` + `dsm_tools` + `snap2motion` + Layer-4 CLI wrappers) mirrors every stage in a strict, cycle-free 5-layer DAG.
 
 ---
 
@@ -10,19 +10,19 @@ Snap2Motion divides compilation across two binaries: **`Snap2Motion.exe`** (IDE 
 
 ```mermaid
 flowchart TD
-    PY["Python SDK (.py / mod:attr)<br/>snap2motion.Project"] --> DEC["dsm_decompiler.py<br/>(DouloiProject AST)"]
+    PY["Python SDK (.py / mod:attr)<br/>snap2motion.Project (L2)"] --> DEC["dsm_tools/ast.py<br/>(DouloiProject AST, L0)"]
     DSM[".DSM / .json / Workspace"] --> DEC
-    DEC --> GEN["project_codegen.py<br/>(Snap2Motion.exe Stage)"]
+    DEC --> GEN["douloi_compiler/project_codegen.py<br/>(Snap2Motion.exe Stage, L1)"]
     GEN --> STDAUT["standard.aut<br/>(ct_* defines + {$I standard.inc})"]
     GEN --> SRCAUT["source.aut<br/>(Axes, IOs, Plates, Blocks, AutostartAll)"]
-    ENC[".enc Network Libraries"] --> DECENC["enc.py<br/>({$E+}/{$E-} Decryptor)"]
-    STDAUT --> LEX["lexer.py<br/>(Tokenizer + Live Preprocessor)"]
+    ENC[".enc Network Libraries"] --> DECENC["enc.py<br/>({$E+}/{$E-} Decryptor, L0)"]
+    STDAUT --> LEX["lexer.py<br/>(Tokenizer + Live Preprocessor, L0)"]
     SRCAUT --> LEX
     DECENC --> LEX
-    LEX <--> SYM["symbols.py<br/>(Scopes, Types, RAM Allocator, Firmware API)"]
-    LEX --> COMP["compiler.py<br/>(Single-Pass Recursive-Descent Compiler)"]
+    LEX <--> SYM["symbols.py<br/>(Scopes, Types, RAM Allocator, Firmware API, L0)"]
+    LEX --> COMP["compiler.py<br/>(Single-Pass Recursive-Descent Compiler, L0)"]
     COMP <--> SYM
-    COMP --> ASM["arm_thumb2.py<br/>(Thumb-2 Encoder + Multi-Pass Relaxer)"]
+    COMP --> ASM["arm_thumb2.py<br/>(Thumb-2 Encoder + Multi-Pass Relaxer, L0)"]
     ASM --> OUT1["sram_code.bin / section_*.bin"]
     ASM --> OUT2["assembly.lst"]
     SYM --> OUT3["symbols.txt"]
@@ -45,8 +45,8 @@ Reverse engineering `For_Cub/MotionLib32.dll` revealed 6 compact Delphi compiler
 
 ## 2. Project Modules & Data Types
 
-### 2.1 `dsm_decompiler.py` (Project Deserializer)
-Parses Snap2Motion's line-oriented Object Pascal `.DSM` project stream into structured dataclasses:
+### 2.1 `dsm_tools/ast.py` (Layer-0 Project Deserializer, re-exported by `dsm_tools` & `dsm_decompiler.py`)
+Parses Snap2Motion's line-oriented Object Pascal `.DSM` project stream into structured dataclasses with zero non-stdlib dependencies (companion hooks for validation, workspace export/import, and trimming are injected by `dsm_tools/__init__.py` via `ClassVar` attributes on `DouloiProject`):
 - **`DouloiProject`**: Root container holding `header` (`"Douloi Block Program"`), `version`, `axis_groups`, `named_ios`, `controls`, and `footer`.
 - **`AxisGroup`**: Represents a logical motion axis group (`TAxisGroup`) — name, axis count & hardware axis indices (`int_params`), default speed/accel/decel, `counts_per_unit`, `micro_steps_per_step`, and `invert_coords`.
 - **`NamedIO`**: Represents a named digital/analog I/O or persistent variable (`TNamedIO`) — `io_type` (`1`–`9`), `channel`, `inverted`, and `persistent_index`.
