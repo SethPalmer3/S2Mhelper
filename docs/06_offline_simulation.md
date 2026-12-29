@@ -14,6 +14,8 @@ When `ui_host` is not connected to real hardware, **Offline Simulation Mode** is
 - **Real host file I/O**: `TFile` (`BlockFile1..5`) reads and writes real files relative to the `.DSM` project directory (and opens native file dialogs for `FileAssignFromDialog*`).
 - **Project-agnostic & extensible**: Works on any `.DSM`, `.json`, or `--split` workspace project — including both text Douloi Pascal procedures and graphical block programs (such as `LED Chase.dsm`) — and supports custom Python hardware-physics hooks via `OfflineSimulator.register_physics_hook()`.
 
+> **Note (`OfflineSimulator` vs `ProjectRuntime`)**: `ui_host/offline_sim.py` (`OfflineSimulator`) executes Douloi Pascal projects loaded by `Snap2MotionUIApp` (`.dsm`, `.json`, split workspace). Pure-Python `snap2motion.Project` modules launched via `s2m ui my_app.py` or `project.launch_tk()` run on `snap2motion.runtime.ProjectRuntime` with thread-safe Tkinter marshalling and the non-destructive `TkRuntimeInspector` — see [SDK 03 — Procedures & Multitasking](python_sdk/03_procedures_and_multitasking.md) and [SDK 04 — UI Integrations & Native Tkinter Host](python_sdk/04_ui_integrations_and_tkinter.md).
+
 ---
 
 ## 2. Launching Offline Simulation Mode

@@ -90,9 +90,11 @@ class Snap2MotionUIApp:
         auto_attach: bool = False,
         offline_sim: bool = True,
         enable_log_file: bool = True,
+        attach_only: bool = False,
     ) -> None:
         self.root = root
-        self.root.title("Snap2Motion Fast-Attach UI Host")
+        self.attach_only = bool(attach_only)
+        self.root.title("Snap2Motion — Hardware Attach" if self.attach_only else "Snap2Motion Fast-Attach UI Host")
         self.root.geometry("960x960")
         self.root.minsize(720, 600)
 
@@ -128,15 +130,15 @@ class Snap2MotionUIApp:
         self.var_port = tk.StringVar(value=str(port))
         self.var_flash = tk.BooleanVar(value=True)
         self.var_run_setup = tk.BooleanVar(value=True)
-        self.var_offline_sim = tk.BooleanVar(value=offline_sim)
+        self.var_offline_sim = tk.BooleanVar(value=bool(offline_sim) and not self.attach_only)
         self.var_status = tk.StringVar(value="Offline Mode — Ready")
         self.var_cache_status = tk.StringVar(value="Cache: none")
 
         self._build_chrome()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        if self.dsm_path and self.dsm_path.is_file():
-            self.load_project(self.dsm_path, start_sim=(not auto_attach))
+        if self.dsm_path and self.dsm_path.exists():
+            self.load_project(self.dsm_path, start_sim=(not auto_attach and not self.attach_only))
             if auto_attach:
                 self.root.after(200, self.fast_attach)
 
@@ -146,6 +148,45 @@ class Snap2MotionUIApp:
         # Top Toolbar
         bar = ttk.Frame(self.root, padding=(6, 4))
         bar.pack(side=tk.TOP, fill=tk.X)
+
+        if self.attach_only:
+            self.btn_attach = tk.Button(
+                bar, text="Attach", bg="#1F7A3E", fg="#FFFFFF",
+                activebackground="#196332", activeforeground="#FFFFFF",
+                relief=tk.RAISED, padx=10, command=self.fast_attach,
+            )
+            self.btn_attach.pack(side=tk.LEFT, padx=(0, 6))
+            self.btn_reattach = tk.Button(bar, text="Re-Attach")
+            self.btn_compile = ttk.Button(bar, text="Compile")
+            self.btn_stop = tk.Button(bar, text="STOP TASKS")
+            ttk.Label(bar, text="Port:").pack(side=tk.LEFT)
+            ttk.Combobox(
+                bar, textvariable=self.var_port,
+                values=["0"] + [str(i) for i in range(1, 26)], width=4, state="readonly",
+            ).pack(side=tk.LEFT, padx=(2, 8))
+            self.btn_disconnect = ttk.Button(bar, text="Disconnect", command=lambda: self.disconnect(restart_sim=False))
+            self.btn_disconnect.pack(side=tk.RIGHT)
+            ttk.Separator(self.root, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+            paned = ttk.PanedWindow(self.root, orient=tk.VERTICAL)
+            paned.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            self.notebook = ttk.Notebook(paned)
+            paned.add(self.notebook, weight=5)
+            log_frame = ttk.LabelFrame(paned, text="Prompter", padding=4)
+            paned.add(log_frame, weight=1)
+            log_top = ttk.Frame(log_frame)
+            log_top.pack(side=tk.TOP, fill=tk.X)
+            ttk.Button(log_top, text="Clear Log", command=self._clear_prompter).pack(side=tk.RIGHT)
+            text_wrap = ttk.Frame(log_frame)
+            text_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            self.prompter_text = tk.Text(
+                text_wrap, height=8, bg="#111827", fg="#E5E7EB",
+                font=("Consolas", 9), state=tk.DISABLED, wrap=tk.WORD,
+            )
+            sb = ttk.Scrollbar(text_wrap, orient=tk.VERTICAL, command=self.prompter_text.yview)
+            self.prompter_text.configure(yscrollcommand=sb.set)
+            self.prompter_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            sb.pack(side=tk.RIGHT, fill=tk.Y)
+            return
 
         ttk.Button(bar, text="Open .DSM...", command=self._choose_dsm).pack(side=tk.LEFT, padx=(0, 6))
 
@@ -1188,6 +1229,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Snap2Motion installation directory containing For_* folders",
     )
     parser.add_argument("--auto-attach", action="store_true", help="Automatically Fast-Attach on startup")
+    parser.add_argument("--attach-only", action="store_true", help="Minimal UI showing only Attach/Disconnect, Port, Plates, and Prompter")
     parser.add_argument("--no-sim", action="store_true", help="Disable Offline Douloi Pascal Simulator (static preview)")
     parser.add_argument("--no-log-file", action="store_true", help="Disable automatic session log file under logs/")
     args = parser.parse_args(argv)
@@ -1202,6 +1244,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_attach=args.auto_attach,
         offline_sim=(not args.no_sim),
         enable_log_file=(not args.no_log_file),
+        attach_only=args.attach_only,
     )
     root.mainloop()
     return 0

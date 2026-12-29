@@ -184,3 +184,18 @@ When compiling to Flash on OEM-2T Rev F (`--target oem-2t-512 --flash`, Flash ra
 ### 4.7 Blocking Modal `Prompter.writeln` vs. Non-Blocking `TStatic.writeln`
 
 In `Snap2Motion.exe` (`0x3a2210`), `Prompter.writeln(...)` displays a modal `"Ok"` dialog box that **pauses the calling controller task until the operator clicks Ok**. Calling `Prompter.writeln(...)` between startup checks, homing steps, or inside Admin/status helpers will interrupt automated sequences. For live non-blocking progress updates during homing or motion, write to a `TStatic` status control (`StatusBox.Clear; StatusBox.writeln(...);`), reserving `Prompter.writeln(...)` strictly for intentional operator confirmations and fault alerts.
+
+---
+
+## 5. Quirk Checking with the Python SDK & Unified `s2m` CLI
+
+When authoring projects in Python via `snap2motion` (see [SDK 03 — Procedures & Multitasking](python_sdk/03_procedures_and_multitasking.md)), `PythonToPascalTranspiler` automatically prevents several syntax quirks (such as omitting semicolons before `else`, using explicit `var` parameters for references, and generating clean `try ... recover` blocks).
+
+Run the unified verifier on **either** a `.py` project or a `.DSM` / `.json` / workspace project to catch `[Snap2Motion quirk]` warnings before flashing:
+
+```bash
+python3 s2m.py verify my_app.py --target oem-2t --strict
+python3 s2m.py verify project.dsm --target oem-2t-512 --flash --strict
+```
+
+Add `--skip-dll` on Linux/macOS to run Stages 0–2 standalone using `douloi_compiler`'s built-in firmware definitions.

@@ -973,9 +973,18 @@ def measure_compiled_size(
     from douloi_compiler import TARGET_PROFILES, DouloiCompiler, generate_project_pascal
 
     profile = TARGET_PROFILES[target]
-    gen = generate_project_pascal(project, profile, compile_to_flash=compile_to_flash)
     std_dir = Path(snap_dir) / profile.standard_inc_dir
     search_dirs = [std_dir] if std_dir.is_dir() else []
+    has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
+    extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
+    has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+    gen = generate_project_pascal(
+        project,
+        profile,
+        compile_to_flash=compile_to_flash,
+        standard_inc_name="standard.inc" if has_standard_inc else "",
+        include_extra_inc=has_extra_inc,
+    )
     comp = DouloiCompiler(profile, search_dirs=search_dirs, emit_comments=False)
     comp.compile_source(gen.standard_aut, filename="standard.aut")
     comp.compile_source(gen.source_aut, filename="source.aut")

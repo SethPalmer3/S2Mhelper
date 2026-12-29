@@ -387,6 +387,15 @@ def test_mailbox_dispatcher_protocol() -> None:
     print("[PASS] MailboxDispatcher full protocol (UI controls, Prompter, ListBox, Symbols, TFile I/O)")
 
 
+def _try_create_tk_root() -> tk.Tk | None:
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        return root
+    except tk.TclError:
+        return None
+
+
 def test_plate_drawing_and_dropdown_listbox() -> None:
     """Verify full TPlate 2D drawing opcodes, lazy empty-plate canvas, and list_style=2 dropdown."""
     base_kwargs = dict(
@@ -428,8 +437,10 @@ def test_plate_drawing_and_dropdown_listbox() -> None:
         footer=dd.ProjectFooter(2, 1000, False, 0, [], 1, ""),
     )
 
-    root = tk.Tk()
-    root.withdraw()
+    root = _try_create_tk_root()
+    if root is None:
+        print("[SKIP] Live Tk plate drawing test skipped (no $DISPLAY in headless environment)")
+        return
     try:
         app = Snap2MotionUIApp(root, target="oem-2t", snap_dir=SNAP_DIR, offline_sim=False, enable_log_file=False)
         app.project = proj
@@ -505,8 +516,10 @@ def test_offline_simulator_led_chase_canvas() -> None:
     if not led_chase.is_file():
         print("[SKIP] LED Chase.dsm not found")
         return
-    root = tk.Tk()
-    root.withdraw()
+    root = _try_create_tk_root()
+    if root is None:
+        print("[SKIP] Offline Simulator LED Chase test skipped (no $DISPLAY in headless environment)")
+        return
     try:
         app = Snap2MotionUIApp(root, dsm_path=led_chase, target="cub", snap_dir=SNAP_DIR, offline_sim=True, enable_log_file=False)
         assert app.offline_sim is not None and app.offline_sim.parse_error is None
@@ -537,8 +550,10 @@ def test_offline_sim_hw_hooks_snapshots_logging_and_reattach() -> None:
         dsm_path = tmp / "demo_hw.dsm"
         proj.dump(dsm_path)
 
-        root = tk.Tk()
-        root.withdraw()
+        root = _try_create_tk_root()
+        if root is None:
+            print("[SKIP] Live Tk Offline Simulator HW test skipped (no $DISPLAY in headless environment)")
+            return
         try:
             app = Snap2MotionUIApp(
                 root, dsm_path=dsm_path, target="cub", snap_dir=SNAP_DIR,

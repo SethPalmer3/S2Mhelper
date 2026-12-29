@@ -39,7 +39,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Compile Snap2Motion (.DSM/.json) projects or Douloi Pascal (.pas/.inc/.enc) to ARM Thumb-2"
     )
-    parser.add_argument("input", type=Path, help="Input .dsm, .json, .pas, .inc, .aut, or .enc file")
+    parser.add_argument("input", help="Input .py / module:attr, .dsm, .json, workspace dir, .pas, .inc, .aut, or .enc")
     parser.add_argument("--target", choices=sorted(TARGET_PROFILES), default="cub",
                         help="Controller target profile (default: cub)")
     parser.add_argument("--snap-dir", type=Path, default=Path(r"C:\Program Files (x86)\Snap2Motion"),
@@ -52,32 +52,46 @@ def main() -> int:
                         help="Decrypt an .enc file to plain Douloi Pascal and exit")
     args = parser.parse_args()
 
+    raw_input = args.input
+    in_path = Path(raw_input)
+
     if args.decrypt_enc is not None:
-        raw = args.input.read_text(encoding="latin-1")
+        raw = in_path.read_text(encoding="latin-1")
         dec = decrypt_enc_source(raw)
         args.decrypt_enc.write_text(dec, encoding="latin-1")
-        print(f"Decrypted {args.input} -> {args.decrypt_enc} ({len(dec)} chars)")
+        print(f"Decrypted {in_path} -> {args.decrypt_enc} ({len(dec)} chars)")
         return 0
+
+    from snap2motion.loader import is_python_project_spec, load_douloi_project
 
     profile = TARGET_PROFILES[args.target]
     std_dir = args.snap_dir / profile.standard_inc_dir
-    search_dirs = [args.input.resolve().parent]
+    search_dirs: list[Path] = []
+    if in_path.exists():
+        search_dirs.append(in_path.resolve().parent if in_path.is_file() else in_path.resolve())
     if std_dir.is_dir():
         search_dirs.append(std_dir)
 
-    compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
     out_dir = args.out_dir
+    suffix = in_path.suffix.lower()
+    is_project_input = is_python_project_spec(raw_input) or in_path.is_dir() or suffix in (".dsm", ".json")
 
-    suffix = args.input.suffix.lower()
     try:
-        if suffix in (".dsm", ".json"):
-            dsm = _import_dsm_decompiler(args.snap_dir)
-            project = (
-                dsm.DouloiProject.load_json(args.input)
-                if suffix == ".json"
-                else dsm.DouloiProject.load(args.input)
+        if is_project_input:
+            project, proj_base_dir, _kind, _sdk_proj = load_douloi_project(raw_input, strict=False)
+            if proj_base_dir not in search_dirs:
+                search_dirs.insert(0, proj_base_dir)
+            has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
+            extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
+            has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+            gen = generate_project_pascal(
+                project,
+                target=profile,
+                compile_to_flash=args.flash,
+                standard_inc_name="standard.inc" if has_standard_inc else "",
+                include_extra_inc=has_extra_inc,
             )
-            gen = generate_project_pascal(project, target=profile, compile_to_flash=args.flash)
+            compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
             if out_dir is not None:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 (out_dir / "standard.aut").write_text(gen.standard_aut, encoding="latin-1")
@@ -86,25 +100,26 @@ def main() -> int:
                 compiler.compile_source(gen.standard_aut, filename="standard.aut")
             compiler.compile_source(gen.source_aut, filename="source.aut")
         else:
-            if not args.no_standard and (std_dir / "standard.inc").is_file() and args.input.name.lower() != "standard.inc":
+            compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
+            if not args.no_standard and (std_dir / "standard.inc").is_file() and in_path.name.lower() != "standard.inc":
                 preamble = f"const {profile.controller_const}={profile.controller_const_val};\n"
                 if args.flash:
                     preamble = "var CompileToFlash:boolean;\n" + preamble
                 compiler.compile_source(preamble, filename="<preamble>")
                 compiler.compile_file(std_dir / "standard.inc")
-            elif args.input.name.lower() == "standard.inc":
+            elif in_path.name.lower() == "standard.inc":
                 preamble = f"const {profile.controller_const}={profile.controller_const_val};\n"
                 if args.flash:
                     preamble = "var CompileToFlash:boolean;\n" + preamble
                 compiler.compile_source(preamble, filename="<preamble>")
-            compiler.compile_file(args.input)
+            compiler.compile_file(in_path)
 
         result = compiler.finalize()
     except (LexError, CompileError) as exc:
         print(f"COMPILE ERROR: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Compiled {args.input} for target '{profile.name}' ({profile.arch}):")
+    print(f"Compiled {raw_input} for target '{profile.name}' ({profile.arch}):")
     print(f"  Data Area Used       : {result.data_used} bytes")
     print(f"  SRAM Code Area Used  : {result.sram_code_used} bytes")
     if result.flash_code_used:

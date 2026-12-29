@@ -267,6 +267,11 @@ TARGET_PROFILES: dict[str, TargetProfile] = {
         data_base=0x20004000, data_capacity=65536, code_base=0x20014000, code_capacity=32768,
         firmware_base=0x00008000, standard_inc_dir="For_MMC",
     ),
+    "mac": TargetProfile(
+        name="mac", arch="thumb2", controller_const="ct_MAC", controller_const_val=1,
+        data_base=0x20004000, data_capacity=65536, code_base=0x20014000, code_capacity=65536,
+        firmware_base=0x00008000, standard_inc_dir="For_MAC",
+    ),
     "offline": TargetProfile(
         name="offline", arch="thumb2", controller_const="ct_Cub", controller_const_val=1,
         data_base=0x00000001, data_capacity=0x0007A120, code_base=0x0007A120, code_capacity=0x0007A120,
@@ -876,6 +881,154 @@ class SymbolTable:
 
         # Also add EndOfFile to TFile (exact spelling from 0x00614f00)
         self._reg_fw_proc(t_file.scope, "EndOfFile", [], B, owner=t_file)
+
+        # --- Standalone fallback definitions for standard.inc / Network_*.enc ---
+        # Registered with allow_redefine=True so real vendor standard.inc / Network_*.enc
+        # cleanly overrides them whenever installed on disk.
+        self._register_standard_inc_fallbacks(make_obj, naxis_types, t_1axis, t_file)
+
+    def _register_standard_inc_fallbacks(
+        self,
+        make_obj: Any,
+        naxis_types: dict[int, ObjectType],
+        t_1axis: ObjectType,
+        t_file: ObjectType,
+    ) -> None:
+        I, B, L, S, D, STR = (
+            self.t_integer, self.t_boolean, self.t_longint,
+            self.t_single, self.t_double, self.t_string,
+        )
+        G = self.global_scope
+
+        # Color & line-style constants from standard.inc
+        for cname, cval in (
+            ("Black", 0), ("Red", 1), ("Green", 2), ("Blue", 3),
+            ("Yellow", 4), ("Magenta", 5), ("Cyan", 6), ("White", 7),
+            ("Transparent", 8),
+            ("SolidLine", 0), ("DashedLine", 1), ("DottedLine", 2),
+            ("DashDotLine", 3), ("DashDotDotLine", 4), ("NullLine", 5),
+        ):
+            G.define(ConstSymbol(cname, "const", cval, I), allow_redefine=True)
+
+        # BlockFile1..BlockFile5 host file proxies
+        for slot in range(1, 6):
+            G.define(
+                VarSymbol(f"BlockFile{slot}", "var", t_file, "global", self.alloc_global(max(4, t_file.size))),
+                allow_redefine=True,
+            )
+
+        # Helper global routines normally defined in standard.inc
+        self._reg_fw_proc(G, "Initialize", [], None)
+        self._reg_fw_proc(G, "SetMicrostepsPerStep", [("anAxis", t_1axis, True), ("aCount", L, False)], None)
+
+        # Distributed controller base type
+        t_dist_ctrl = make_obj("TDistributedController")
+        t_dist_ctrl.add_field("NodeNumber", L)
+        self._reg_fw_proc(t_dist_ctrl.scope, "Initialize", [("aNodeNumber", L, False)], None, owner=t_dist_ctrl)
+
+        # Named digital/analog I/O types (local & distributed)
+        for type_name, is_digital, is_output, is_dist in (
+            ("TDigitalInput", True, False, False),
+            ("TDigitalOutput", True, True, False),
+            ("TAnalogInput", False, False, False),
+            ("TAnalogOutput", False, True, False),
+            ("TDistributedDigitalInput", True, False, True),
+            ("TDistributedDigitalOutput", True, True, True),
+            ("TDistributedAnalogInput", False, False, True),
+            ("TDistributedAnalogOutput", False, True, True),
+        ):
+            io_t = make_obj(type_name)
+            io_t.add_field("NodeNumber", L)
+            io_t.add_field("BitNumber", L)
+            io_t.add_field("Inverted", B)
+            if is_digital:
+                self._reg_fw_proc(
+                    io_t.scope, "Initialize",
+                    [("aNode", L, False), ("aBit", L, False), ("aInverted", B, False)],
+                    None, owner=io_t,
+                )
+                self._reg_fw_proc(io_t.scope, "IsOn", [], B, owner=io_t)
+                self._reg_fw_proc(io_t.scope, "IsOff", [], B, owner=io_t)
+                self._reg_fw_proc(io_t.scope, "WaitUntilOn", [], None, owner=io_t)
+                self._reg_fw_proc(io_t.scope, "WaitUntilOff", [], None, owner=io_t)
+                if is_output:
+                    self._reg_fw_proc(io_t.scope, "Turn", [("aState", B, False)], None, owner=io_t)
+                    self._reg_fw_proc(io_t.scope, "SetState", [("aState", B, False)], None, owner=io_t)
+            else:
+                self._reg_fw_proc(
+                    io_t.scope, "Initialize",
+                    [("aNode", L, False), ("aChannel", L, False)],
+                    None, owner=io_t,
+                )
+                self._reg_fw_proc(io_t.scope, "Voltage", [], D, owner=io_t)
+                self._reg_fw_proc(io_t.scope, "Value", [], D, owner=io_t)
+                if is_output:
+                    self._reg_fw_proc(io_t.scope, "SetVoltage", [("aVoltage", D, False)], None, owner=io_t)
+                    self._reg_fw_proc(io_t.scope, "SetValue", [("aValue", D, False)], None, owner=io_t)
+
+        # Persistent variable wrapper types
+        for type_name, val_type in (
+            ("TPersistentBoolean", B),
+            ("TPersistentInteger", I),
+            ("TPersistentLongint", L),
+            ("TPersistentSingle", S),
+            ("TPersistentDouble", D),
+        ):
+            pv_t = make_obj(type_name)
+            pv_t.add_field("Index", L)
+            pv_t.add_field("Value", val_type)
+            self._reg_fw_proc(pv_t.scope, "Initialize", [("anIndex", L, False)], None, owner=pv_t)
+            self._reg_fw_proc(pv_t.scope, "GetValue", [], val_type, owner=pv_t)
+            self._reg_fw_proc(pv_t.scope, "SetValue", [("aValue", val_type, False)], None, owner=pv_t)
+            self._reg_fw_proc(pv_t.scope, "SetTo", [("aValue", val_type, False)], None, owner=pv_t)
+            self._reg_fw_proc(pv_t.scope, "IncrementBy", [("aDelta", val_type, False)], None, owner=pv_t)
+            self._reg_fw_proc(pv_t.scope, "DecrementBy", [("aDelta", val_type, False)], None, owner=pv_t)
+
+        # Distributed axis group wrappers
+        for dim in range(1, 7):
+            parent_axis = naxis_types[dim]
+            da_t = make_obj(f"TDistributedT{dim}Axis", parent=parent_axis)
+            da_t.add_field("Controller", t_dist_ctrl)
+            self._reg_fw_proc(
+                da_t.scope, "Initialize",
+                [("aController", t_dist_ctrl, True), ("anAxisNumber", L, False)],
+                None, owner=da_t,
+            )
+
+        # Common UI / string helper routines from standard.inc
+        t_editor_type = self.lookup_type("TEditor")
+        t_static_type = self.lookup_type("TStatic")
+        if t_editor_type is not None:
+            for fn, ret in (
+                ("EditorReadlnDouble", D),
+                ("EditorReadlnSingle", S),
+                ("EditorReadlnLongint", L),
+                ("EditorReadlnInteger", I),
+            ):
+                self._reg_fw_proc(G, fn, [("anEditor", t_editor_type, True)], ret)
+            self._reg_fw_proc(G, "EditorReadlnString", [("anEditor", t_editor_type, True), ("aStr", STR, True)], None)
+        if t_static_type is not None:
+            for fn, ret in (
+                ("StaticReadlnDouble", D),
+                ("StaticReadlnSingle", S),
+                ("StaticReadlnLongint", L),
+                ("StaticReadlnInteger", I),
+            ):
+                self._reg_fw_proc(G, fn, [("aStatic", t_static_type, True)], ret)
+        for fn, ret in (
+            ("FileReadDouble", D),
+            ("FileReadSingle", S),
+            ("FileReadLongint", L),
+            ("FileReadInteger", I),
+            ("FileReadlnDouble", D),
+            ("FileReadlnSingle", S),
+            ("FileReadlnLongint", L),
+            ("FileReadlnInteger", I),
+        ):
+            self._reg_fw_proc(G, fn, [("aFile", t_file, True)], ret)
+        self._reg_fw_proc(G, "FileAdvanceToNextLine", [("aFile", t_file, True)], None)
+        self._reg_fw_proc(G, "FileReadString", [("aFile", t_file, True), ("aStr", STR, True)], None)
+        self._reg_fw_proc(G, "FileReadlnString", [("aFile", t_file, True), ("aStr", STR, True)], None)
 
     def format_symbol_tree(self, label_addresses: dict[int, int] | None = None) -> str:
         """Format Project Symbol Tree matching WriteOutSymbolTreeToCStringFilename."""

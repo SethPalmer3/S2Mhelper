@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "snap2motion-toolkit"
-version = "1.0.0"
-description = "Clean-room Python Douloi Pascal compiler, .DSM decompiler/validator, offline simulator, and Fast-Attach UI host for Snap2Motion projects."
+version = "1.1.0"
+description = "Unified Python Snap2Motion toolkit: pure-Python project authoring SDK, Douloi Pascal compiler, .DSM decompiler/validator, offline multi-tasking simulator, and Fast-Attach UI host."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
 s2m = "s2m:main"
+snap2motion = "s2m:main"
 
 [tool.setuptools]
 py-modules = ["s2m", "dsm_compiler", "dsm_decompiler", "verify_project"]
 
 [tool.setuptools.packages.find]
-include = ["douloi_compiler*", "dsm_tools*", "ui_host*"]
+include = ["snap2motion*", "douloi_compiler*", "dsm_tools*", "ui_host*"]

@@ -1,5 +1,5 @@
-// MotionBridge32.cs - 32-bit x86 bridge process between 64-bit Python UI and 32-bit MotionLib32.dll
-// Compile with:
+// MotionBridge32.cs - 32-bit x86 JSON-RPC stdio bridge for MotionLib32.dll
+// Compile on Windows with:
 //   C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /platform:x86 /optimize+ /reference:System.Web.Extensions.dll /out:MotionBridge32.exe MotionBridge32.cs
 
 using System;
@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace Snap2MotionBridge
+namespace LoaderMotionBridge
 {
     internal static class NativeWin32
     {
@@ -27,90 +27,134 @@ namespace Snap2MotionBridge
         public static extern bool SetDllDirectory(string lpPathName);
     }
 
+    internal static class MotionProtocolConstants
+    {
+        public const short ServoInitOpenPort = 0x55AA;
+        public const short ServoInitReadVectors = 0x55AB;
+        public const short ServoInitSimulation = 0x55AC;
+        public const short ServoErrNoHardware = -200;
+
+        public const int Imc16MailboxOffset = 0x930;
+        public const int Arm32MailboxOffset = 0x934;
+        public const int MailboxSlotCount = 64;
+        public const int StringBufferChars = 1024;
+        public const int CompileErrorBufferChars = 512;
+
+        // Shared-memory mailbox field byte offsets
+        public const int MbOffsetHandle = 0x04;
+        public const int MbOffsetErrWord = 0x08;
+        public const int MbOffsetArg1 = 0x0A;
+        public const int MbOffsetArg2 = 0x0C;
+        public const int MbOffsetArg3 = 0x0E;
+        public const int TaskOffsetProcAddr = 0x10;
+        public const int MbOffsetValue32Or64 = 0x1C;
+        public const int MbOffsetFloatX1 = 0x1C;
+        public const int MbOffsetFloatY1 = 0x20;
+        public const int MbOffsetFloatX2 = 0x24;
+        public const int MbOffsetFloatY2 = 0x28;
+        public const int MbOffsetBitmapPathPtr = 0x2C;
+        public const int MbOffsetIoFlags = 0x30;
+
+        // Mailbox opcodes
+        public const ushort OpcodeIdle = 0x00;
+        public const ushort OpcodeNoop = 0xC8;
+        public const ushort OpcodeShowEscape = 0x01;
+        public const ushort OpcodeSetDecimalPlace = 0x02;
+        public const ushort OpcodeUnhandledEscape = 0x09;
+        public const ushort OpcodeWrite = 0x0D;
+        public const ushort OpcodeRead = 0x0E;
+        public const ushort OpcodeDrawLine = 0x1E;
+        public const ushort OpcodeDrawDiamond = 0x1F;
+        public const ushort OpcodeDrawRectangle = 0x20;
+        public const ushort OpcodeDrawEllipse = 0x21;
+        public const ushort OpcodeDrawRoundedRectangle = 0x22;
+        public const ushort OpcodeDrawBitmap = 0x24;
+        public const ushort OpcodePaintBitmap = 0x25;
+        public const ushort OpcodeDrawText = 0x26;
+        public const ushort OpcodeSetTextHeight = 0x27;
+        public const ushort OpcodeSaveDialog = 0x75;
+        public const ushort OpcodeOpenDialog = 0x76;
+        public const ushort OpcodeFileAssign = 0x77;
+        public const ushort OpcodeSetLineStyle = 0x7D;
+        public const ushort OpcodeSetLineColorIndex = 0x7E;
+        public const ushort OpcodeSetCoordinateFrame = 0x80;
+        public const ushort OpcodeSetBodyColorIndex = 0x82;
+        public const ushort OpcodeSetBodyColorRgb = 0x83;
+        public const ushort OpcodeSetLineColorRgb = 0x84;
+        public const ushort OpcodeSetSelectionIndex = 0xB4;
+        public const ushort OpcodeGetVariableAddr = 0xE6;
+        public const ushort OpcodeGetTaskAddr = 0xE7;
+        public const ushort OpcodeSetCaption = 0xE9;
+
+        // Douloi value type masks
+        public const int TypeMask = 0xFF00;
+        public const int TypeLongint = 0x0100;
+        public const int TypeSmallInt = 0x0200;
+        public const int TypeBoolean = 0x0300;
+        public const int TypeString = 0x0400;
+        public const int TypeSingle = 0x0500;
+        public const int TypeDouble = 0x0600;
+    }
+
     internal sealed class MotionLibApi : IDisposable
     {
-        // Verified stdcall signatures from For_OEM-2T\MotionLib32.dll & Snap2Motion.exe disassembly
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate void FnInitializeServoSystem(short port, short flags, out short err);
-
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate int FnInt0();
-
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate void FnVoid0();
-
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnVoidInt(int a);
-
+        public delegate void FnVoidInt(int value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
         public delegate short FnCompile(
-            [MarshalAs(UnmanagedType.LPWStr)] string srcPath,
-            [MarshalAs(UnmanagedType.LPWStr)] StringBuilder errFile,
-            out short errLine,
-            out short errCol,
-            out short errCode,
-            [MarshalAs(UnmanagedType.LPWStr)] StringBuilder errMsg);
-
+            [MarshalAs(UnmanagedType.LPWStr)] string sourcePath,
+            [MarshalAs(UnmanagedType.LPWStr)] StringBuilder errorFile,
+            out short errorLine,
+            out short errorCol,
+            out short errorCode,
+            [MarshalAs(UnmanagedType.LPWStr)] StringBuilder errorMsg);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-        public delegate void FnVoidWStr([MarshalAs(UnmanagedType.LPWStr)] string s);
-
+        public delegate void FnVoidWStr([MarshalAs(UnmanagedType.LPWStr)] string text);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-        public delegate int FnIntWStr([MarshalAs(UnmanagedType.LPWStr)] string s);
-
+        public delegate int FnIntWStr([MarshalAs(UnmanagedType.LPWStr)] string text);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-        public delegate void FnLinkUpControlAtName([MarshalAs(UnmanagedType.LPWStr)] string name, int handle);
-
+        public delegate void FnLinkUpControlAtName([MarshalAs(UnmanagedType.LPWStr)] string controlName, int handle);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnTaskOp(int addr, ref short escapeCode);
-
+        public delegate void FnTaskOp(int taskAddress, ref short escapeCode);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnExecuteTask(int addr, int timeoutOrFlag, ref short escapeCode);
-
+        public delegate void FnExecuteTask(int taskAddress, int timeoutOrFlag, ref short escapeCode);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         [return: MarshalAs(UnmanagedType.U1)]
-        public delegate bool FnTaskPresent(int addr, ref short escapeCode);
-
+        public delegate bool FnTaskPresent(int taskAddress, ref short escapeCode);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate byte FnPeekByte(int addr);
-
+        public delegate byte FnPeekByte(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate ushort FnPeekWord(int addr);
-
+        public delegate ushort FnPeekWord(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate short FnPeekSmallInt(int addr);
-
+        public delegate short FnPeekSmallInt(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate int FnPeekLongint(int addr);
-
+        public delegate int FnPeekLongint(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate float FnPeekSingle(int addr);
-
+        public delegate float FnPeekSingle(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate double FnPeekDouble(int addr);
-
+        public delegate double FnPeekDouble(int address);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeByte(int addr, byte val);
-
+        public delegate void FnPokeByte(int address, byte value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeWord(int addr, ushort val);
-
+        public delegate void FnPokeWord(int address, ushort value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeSmallInt(int addr, short val);
-
+        public delegate void FnPokeSmallInt(int address, short value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeLongint(int addr, int val);
-
+        public delegate void FnPokeLongint(int address, int value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeSingle(int addr, float val);
-
+        public delegate void FnPokeSingle(int address, float value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void FnPokeDouble(int addr, double val);
-
+        public delegate void FnPokeDouble(int address, double value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-        public delegate void FnGetString(int addr, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder outBuf);
-
+        public delegate void FnGetString(int address, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder outBuffer);
         [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-        public delegate void FnSetString(int addr, [MarshalAs(UnmanagedType.LPWStr)] string text);
+        public delegate void FnSetString(int address, [MarshalAs(UnmanagedType.LPWStr)] string text);
 
         public IntPtr Handle { get; private set; }
         public string DllPath { get; private set; }
@@ -124,6 +168,8 @@ namespace Snap2MotionBridge
         public FnVoid0 InitializeCompiler;
         public FnCompile Compile;
         public FnVoidWStr WriteOutSymbolTreeToCStringFilename;
+        public FnVoidWStr WriteOutAssemblyToCStringFilename;
+        public FnVoidWStr WriteOutObjectCodeToCStringFilename;
         public FnIntWStr VariableAddr;
         public FnIntWStr TaskAddr;
         public FnLinkUpControlAtName LinkUpControlAtName;
@@ -155,27 +201,25 @@ namespace Snap2MotionBridge
         public FnSetString SetString;
         public FnVoidInt MakeSymbolTableMark;
         public FnVoidInt ReleaseSymbolTableToMark;
-        public FnVoid0 ResetWatchdog;
 
-        // Cached controller layout
         public int MailboxStatus1Addr;
         public int MailboxStatus2Addr;
         public int MailboxReset1Addr;
         public int MailboxReset2Addr;
         public int Task1Addr;
         public int TaskStride;
-        public int MailboxOffset = 0x934; // 0x934 for 32-bit ARM (OEM-2T/Cub/MMC), 0x930 for 16-bit IMC
+        public int MailboxOffset = MotionProtocolConstants.Arm32MailboxOffset;
 
-        private T Bind<T>(string name, bool required = true) where T : class
+        private T Bind<T>(string exportName, bool required = true) where T : class
         {
-            IntPtr p = NativeWin32.GetProcAddress(Handle, name);
-            if (p == IntPtr.Zero)
+            IntPtr procAddress = NativeWin32.GetProcAddress(Handle, exportName);
+            if (procAddress == IntPtr.Zero)
             {
                 if (required)
-                    throw new EntryPointNotFoundException("Missing export in MotionLib32.dll: " + name);
+                    throw new EntryPointNotFoundException("Missing export in MotionLib32.dll: " + exportName);
                 return null;
             }
-            return (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(procAddress, typeof(T));
         }
 
         public List<string> Load(string dllPath)
@@ -184,77 +228,77 @@ namespace Snap2MotionBridge
             if (!File.Exists(dllPath))
                 throw new FileNotFoundException("MotionLib32.dll not found", dllPath);
 
-            string dllDir = Path.GetDirectoryName(Path.GetFullPath(dllPath));
-            if (!string.IsNullOrEmpty(dllDir))
-                NativeWin32.SetDllDirectory(dllDir);
+            string dllDirectory = Path.GetDirectoryName(Path.GetFullPath(dllPath));
+            if (!string.IsNullOrEmpty(dllDirectory))
+                NativeWin32.SetDllDirectory(dllDirectory);
 
-            // Also ensure parent Snap2Motion dir is in PATH so wsc32.dll is found
-            string parentDir = Path.GetDirectoryName(dllDir ?? "");
-            if (!string.IsNullOrEmpty(parentDir))
+            string parentDirectory = Path.GetDirectoryName(dllDirectory ?? "");
+            if (!string.IsNullOrEmpty(parentDirectory))
             {
                 string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-                if (pathEnv.IndexOf(parentDir, StringComparison.OrdinalIgnoreCase) < 0)
-                    Environment.SetEnvironmentVariable("PATH", parentDir + ";" + dllDir + ";" + pathEnv);
+                if (pathEnv.IndexOf(parentDirectory, StringComparison.OrdinalIgnoreCase) < 0)
+                    Environment.SetEnvironmentVariable("PATH", parentDirectory + ";" + dllDirectory + ";" + pathEnv);
             }
 
             Handle = NativeWin32.LoadLibrary(dllPath);
             if (Handle == IntPtr.Zero)
-            {
-                int err = Marshal.GetLastWin32Error();
-                throw new InvalidOperationException("LoadLibrary failed for " + dllPath + " (Win32 error " + err + ")");
-            }
+                throw new InvalidOperationException(
+                    "LoadLibrary failed for " + dllPath + " (Win32 error " + Marshal.GetLastWin32Error() + ")"
+                );
             DllPath = dllPath;
 
-            var bound = new List<string>();
-            Action<string, Action> bindLog = (name, act) => { act(); bound.Add(name); };
+            var boundExports = new List<string>();
+            Action<string, Action> bindExport = (exportName, bindAction) =>
+            {
+                bindAction();
+                boundExports.Add(exportName);
+            };
 
-            bindLog("InitializeServoSystem", () => InitializeServoSystem = Bind<FnInitializeServoSystem>("InitializeServoSystem"));
-            bindLog("ReportControllerIdentity", () => ReportControllerIdentity = Bind<FnInt0>("ReportControllerIdentity"));
-            bindLog("ReportErrorCode", () => ReportErrorCode = Bind<FnInt0>("ReportErrorCode", false));
-            bindLog("PortRelease", () => PortRelease = Bind<FnVoid0>("PortRelease"));
-            bindLog("InitializeCompiler", () => InitializeCompiler = Bind<FnVoid0>("InitializeCompiler"));
-            bindLog("Compile", () => Compile = Bind<FnCompile>("Compile"));
-            bindLog("WriteOutSymbolTreeToCStringFilename", () => WriteOutSymbolTreeToCStringFilename = Bind<FnVoidWStr>("WriteOutSymbolTreeToCStringFilename"));
-            bindLog("VariableAddr", () => VariableAddr = Bind<FnIntWStr>("VariableAddr"));
-            bindLog("TaskAddr", () => TaskAddr = Bind<FnIntWStr>("TaskAddr"));
-            bindLog("LinkUpControlAtName", () => LinkUpControlAtName = Bind<FnLinkUpControlAtName>("LinkUpControlAtName"));
-            bindLog("InformDLLThatHostIsPresent", () => InformDLLThatHostIsPresent = Bind<FnVoid0>("InformDLLThatHostIsPresent"));
-            bindLog("BeginTask", () => BeginTask = Bind<FnTaskOp>("BeginTask"));
-            bindLog("ExecuteTask", () => ExecuteTask = Bind<FnExecuteTask>("ExecuteTask"));
-            bindLog("AbortTask", () => AbortTask = Bind<FnTaskOp>("AbortTask"));
-            bindLog("TaskPresent", () => TaskPresent = Bind<FnTaskPresent>("TaskPresent"));
-            bindLog("ShutdownTasks", () => ShutdownTasks = Bind<FnVoid0>("ShutdownTasks"));
-            bindLog("MailboxStatus1", () => MailboxStatus1 = Bind<FnInt0>("MailboxStatus1"));
-            bindLog("MailboxStatus2", () => MailboxStatus2 = Bind<FnInt0>("MailboxStatus2"));
-            bindLog("MailboxReset1", () => MailboxReset1 = Bind<FnInt0>("MailboxReset1"));
-            bindLog("MailboxReset2", () => MailboxReset2 = Bind<FnInt0>("MailboxReset2"));
-            bindLog("Task1", () => Task1 = Bind<FnInt0>("Task1"));
-            bindLog("Task2", () => Task2 = Bind<FnInt0>("Task2"));
-            bindLog("PeekByte", () => PeekByte = Bind<FnPeekByte>("PeekByte"));
-            bindLog("PeekWord", () => PeekWord = Bind<FnPeekWord>("PeekWord"));
-            bindLog("PeekSmallInt", () => PeekSmallInt = Bind<FnPeekSmallInt>("PeekSmallInt"));
-            bindLog("PeekLongint", () => PeekLongint = Bind<FnPeekLongint>("PeekLongint"));
-            bindLog("PeekSingle", () => PeekSingle = Bind<FnPeekSingle>("PeekSingle"));
-            bindLog("PeekDouble", () => PeekDouble = Bind<FnPeekDouble>("PeekDouble"));
-            bindLog("PokeByte", () => PokeByte = Bind<FnPokeByte>("PokeByte"));
-            bindLog("PokeWord", () => PokeWord = Bind<FnPokeWord>("PokeWord"));
-            bindLog("PokeSmallInt", () => PokeSmallInt = Bind<FnPokeSmallInt>("PokeSmallInt"));
-            bindLog("PokeLongint", () => PokeLongint = Bind<FnPokeLongint>("PokeLongint"));
-            bindLog("PokeSingle", () => PokeSingle = Bind<FnPokeSingle>("PokeSingle"));
-            bindLog("PokeDouble", () => PokeDouble = Bind<FnPokeDouble>("PokeDouble"));
-            bindLog("GetString", () => GetString = Bind<FnGetString>("GetString"));
-            bindLog("SetString", () => SetString = Bind<FnSetString>("SetString"));
+            bindExport("InitializeServoSystem", () => InitializeServoSystem = Bind<FnInitializeServoSystem>("InitializeServoSystem"));
+            bindExport("ReportControllerIdentity", () => ReportControllerIdentity = Bind<FnInt0>("ReportControllerIdentity"));
+            bindExport("ReportErrorCode", () => ReportErrorCode = Bind<FnInt0>("ReportErrorCode", false));
+            bindExport("PortRelease", () => PortRelease = Bind<FnVoid0>("PortRelease"));
+            bindExport("InitializeCompiler", () => InitializeCompiler = Bind<FnVoid0>("InitializeCompiler"));
+            bindExport("Compile", () => Compile = Bind<FnCompile>("Compile"));
+            bindExport("WriteOutSymbolTreeToCStringFilename", () => WriteOutSymbolTreeToCStringFilename = Bind<FnVoidWStr>("WriteOutSymbolTreeToCStringFilename"));
+            WriteOutAssemblyToCStringFilename = Bind<FnVoidWStr>("WriteOutAssemblyToCStringFilename", false);
+            WriteOutObjectCodeToCStringFilename = Bind<FnVoidWStr>("WriteOutObjectCodeToCStringFilename", false);
+            bindExport("VariableAddr", () => VariableAddr = Bind<FnIntWStr>("VariableAddr"));
+            bindExport("TaskAddr", () => TaskAddr = Bind<FnIntWStr>("TaskAddr"));
+            bindExport("LinkUpControlAtName", () => LinkUpControlAtName = Bind<FnLinkUpControlAtName>("LinkUpControlAtName"));
+            bindExport("InformDLLThatHostIsPresent", () => InformDLLThatHostIsPresent = Bind<FnVoid0>("InformDLLThatHostIsPresent"));
+            bindExport("BeginTask", () => BeginTask = Bind<FnTaskOp>("BeginTask"));
+            bindExport("ExecuteTask", () => ExecuteTask = Bind<FnExecuteTask>("ExecuteTask"));
+            bindExport("AbortTask", () => AbortTask = Bind<FnTaskOp>("AbortTask"));
+            bindExport("TaskPresent", () => TaskPresent = Bind<FnTaskPresent>("TaskPresent"));
+            bindExport("ShutdownTasks", () => ShutdownTasks = Bind<FnVoid0>("ShutdownTasks"));
+            bindExport("MailboxStatus1", () => MailboxStatus1 = Bind<FnInt0>("MailboxStatus1"));
+            bindExport("MailboxStatus2", () => MailboxStatus2 = Bind<FnInt0>("MailboxStatus2"));
+            bindExport("MailboxReset1", () => MailboxReset1 = Bind<FnInt0>("MailboxReset1"));
+            bindExport("MailboxReset2", () => MailboxReset2 = Bind<FnInt0>("MailboxReset2"));
+            bindExport("Task1", () => Task1 = Bind<FnInt0>("Task1"));
+            bindExport("Task2", () => Task2 = Bind<FnInt0>("Task2"));
+            bindExport("PeekByte", () => PeekByte = Bind<FnPeekByte>("PeekByte"));
+            bindExport("PeekWord", () => PeekWord = Bind<FnPeekWord>("PeekWord"));
+            bindExport("PeekSmallInt", () => PeekSmallInt = Bind<FnPeekSmallInt>("PeekSmallInt"));
+            bindExport("PeekLongint", () => PeekLongint = Bind<FnPeekLongint>("PeekLongint"));
+            bindExport("PeekSingle", () => PeekSingle = Bind<FnPeekSingle>("PeekSingle"));
+            bindExport("PeekDouble", () => PeekDouble = Bind<FnPeekDouble>("PeekDouble"));
+            bindExport("PokeByte", () => PokeByte = Bind<FnPokeByte>("PokeByte"));
+            bindExport("PokeWord", () => PokeWord = Bind<FnPokeWord>("PokeWord"));
+            bindExport("PokeSmallInt", () => PokeSmallInt = Bind<FnPokeSmallInt>("PokeSmallInt"));
+            bindExport("PokeLongint", () => PokeLongint = Bind<FnPokeLongint>("PokeLongint"));
+            bindExport("PokeSingle", () => PokeSingle = Bind<FnPokeSingle>("PokeSingle"));
+            bindExport("PokeDouble", () => PokeDouble = Bind<FnPokeDouble>("PokeDouble"));
+            bindExport("GetString", () => GetString = Bind<FnGetString>("GetString"));
+            bindExport("SetString", () => SetString = Bind<FnSetString>("SetString"));
             MakeSymbolTableMark = Bind<FnVoidInt>("MakeSymbolTableMark", false);
             ReleaseSymbolTableToMark = Bind<FnVoidInt>("ReleaseSymbolTableToMark", false);
-            ResetWatchdog = Bind<FnVoid0>("ResetWatchdog", false);
 
-            // Detect 16-bit IMC vs 32-bit ARM mailbox offset
-            if (dllPath.IndexOf("For_IMC", StringComparison.OrdinalIgnoreCase) >= 0)
-                MailboxOffset = 0x930;
-            else
-                MailboxOffset = 0x934;
-
-            return bound;
+            MailboxOffset = dllPath.IndexOf("For_IMC", StringComparison.OrdinalIgnoreCase) >= 0
+                ? MotionProtocolConstants.Imc16MailboxOffset
+                : MotionProtocolConstants.Arm32MailboxOffset;
+            return boundExports;
         }
 
         public void RefreshLayout()
@@ -264,27 +308,21 @@ namespace Snap2MotionBridge
             MailboxReset1Addr = MailboxReset1();
             MailboxReset2Addr = MailboxReset2();
             Task1Addr = Task1();
-            int t2 = Task2();
-            TaskStride = t2 - Task1Addr;
+            TaskStride = Task2() - Task1Addr;
         }
 
-        public string ReadControllerString(int addr)
+        public string ReadControllerString(int address)
         {
-            var sb = new StringBuilder(1024);
-            GetString(addr, sb);
-            return sb.ToString();
+            var stringBuffer = new StringBuilder(MotionProtocolConstants.StringBufferChars);
+            GetString(address, stringBuffer);
+            return stringBuffer.ToString();
         }
 
         public void Unload()
         {
             if (Handle != IntPtr.Zero)
             {
-                try
-                {
-                    if (Connected && PortRelease != null)
-                        PortRelease();
-                }
-                catch { }
+                try { if (Connected && PortRelease != null) PortRelease(); } catch { }
                 Connected = false;
                 SimulationMode = false;
                 NativeWin32.FreeLibrary(Handle);
@@ -292,61 +330,55 @@ namespace Snap2MotionBridge
             }
         }
 
-        public void Dispose()
-        {
-            Unload();
-        }
+        public void Dispose() { Unload(); }
     }
 
     internal static class Program
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
-        private static int GetInt(Dictionary<string, object> req, string key, int def = 0)
+        private static int GetInt(Dictionary<string, object> request, string key, int defaultValue = 0)
         {
-            object v;
-            if (!req.TryGetValue(key, out v) || v == null) return def;
-            return Convert.ToInt32(v, CultureInfo.InvariantCulture);
+            object rawValue;
+            return (!request.TryGetValue(key, out rawValue) || rawValue == null)
+                ? defaultValue
+                : Convert.ToInt32(rawValue, CultureInfo.InvariantCulture);
         }
 
-        private static uint GetUInt(Dictionary<string, object> req, string key, uint def = 0)
+        private static double GetDouble(Dictionary<string, object> request, string key, double defaultValue = 0.0)
         {
-            object v;
-            if (!req.TryGetValue(key, out v) || v == null) return def;
-            return Convert.ToUInt32(v, CultureInfo.InvariantCulture);
+            object rawValue;
+            return (!request.TryGetValue(key, out rawValue) || rawValue == null)
+                ? defaultValue
+                : Convert.ToDouble(rawValue, CultureInfo.InvariantCulture);
         }
 
-        private static double GetDouble(Dictionary<string, object> req, string key, double def = 0.0)
+        private static bool GetBool(Dictionary<string, object> request, string key, bool defaultValue = false)
         {
-            object v;
-            if (!req.TryGetValue(key, out v) || v == null) return def;
-            return Convert.ToDouble(v, CultureInfo.InvariantCulture);
+            object rawValue;
+            return (!request.TryGetValue(key, out rawValue) || rawValue == null)
+                ? defaultValue
+                : Convert.ToBoolean(rawValue, CultureInfo.InvariantCulture);
         }
 
-        private static bool GetBool(Dictionary<string, object> req, string key, bool def = false)
+        private static string GetStr(Dictionary<string, object> request, string key, string defaultValue = "")
         {
-            object v;
-            if (!req.TryGetValue(key, out v) || v == null) return def;
-            return Convert.ToBoolean(v, CultureInfo.InvariantCulture);
-        }
-
-        private static string GetStr(Dictionary<string, object> req, string key, string def = "")
-        {
-            object v;
-            if (!req.TryGetValue(key, out v) || v == null) return def;
-            return Convert.ToString(v, CultureInfo.InvariantCulture);
+            object rawValue;
+            return (!request.TryGetValue(key, out rawValue) || rawValue == null)
+                ? defaultValue
+                : Convert.ToString(rawValue, CultureInfo.InvariantCulture);
         }
 
         private static Dictionary<string, object> Ok(Dictionary<string, object> data = null)
         {
-            var res = data ?? new Dictionary<string, object>();
-            res["ok"] = true;
-            return res;
+            var response = data ?? new Dictionary<string, object>();
+            response["ok"] = true;
+            return response;
         }
 
-        private static Dictionary<string, object> Err(string msg)
+        private static Dictionary<string, object> Err(string message)
         {
-            return new Dictionary<string, object> { { "ok", false }, { "error", msg } };
+            return new Dictionary<string, object> { { "ok", false }, { "error", message } };
         }
 
         private static void EnsureLoaded(MotionLibApi api)
@@ -355,10 +387,130 @@ namespace Snap2MotionBridge
                 throw new InvalidOperationException("MotionLib32.dll is not loaded");
         }
 
-        private static Dictionary<string, object> HandleCommand(MotionLibApi api, Dictionary<string, object> req)
+        private static Dictionary<string, object> ReadMailboxEntry(MotionLibApi api, int bitIndex)
         {
-            string cmd = GetStr(req, "cmd");
-            switch (cmd)
+            int taskBaseAddress = api.Task1Addr + bitIndex * api.TaskStride;
+            int mailboxAddress = taskBaseAddress + api.MailboxOffset;
+            ushort opcode = api.PeekWord(mailboxAddress);
+
+            var entry = new Dictionary<string, object>
+            {
+                { "bit", bitIndex },
+                { "task_base", taskBaseAddress },
+                { "mb_base", mailboxAddress },
+                { "opcode", (int)opcode },
+            };
+
+            if (opcode == MotionProtocolConstants.OpcodeIdle || opcode == MotionProtocolConstants.OpcodeNoop)
+                return entry;
+
+            entry["handle"] = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetHandle);
+            if (opcode == MotionProtocolConstants.OpcodeWrite || opcode == MotionProtocolConstants.OpcodeRead)
+            {
+                ushort ioFlags = api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetIoFlags);
+                entry["flags"] = (int)ioFlags;
+                int valueTypeCode = ioFlags & MotionProtocolConstants.TypeMask;
+                if (opcode == MotionProtocolConstants.OpcodeWrite)
+                {
+                    if (valueTypeCode == MotionProtocolConstants.TypeLongint)
+                        entry["val_i32"] = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetValue32Or64);
+                    else if (valueTypeCode == MotionProtocolConstants.TypeSmallInt)
+                        entry["val_i16"] = (int)api.PeekSmallInt(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                    else if (valueTypeCode == MotionProtocolConstants.TypeBoolean)
+                        entry["val_u16"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                    else if (valueTypeCode == MotionProtocolConstants.TypeString)
+                    {
+                        int stringAddress = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                        entry["str_ptr"] = stringAddress;
+                        entry["str_val"] = api.ReadControllerString(stringAddress);
+                    }
+                    else if (valueTypeCode == MotionProtocolConstants.TypeSingle)
+                        entry["val_f32"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetValue32Or64);
+                    else if (valueTypeCode == MotionProtocolConstants.TypeDouble)
+                        entry["val_f64"] = api.PeekDouble(mailboxAddress + MotionProtocolConstants.MbOffsetValue32Or64);
+                }
+                else
+                {
+                    entry["dst_ptr"] = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                }
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeSetDecimalPlace)
+            {
+                entry["arg1_u16"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                entry["arg2_u16"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg2);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeShowEscape
+                  || opcode == MotionProtocolConstants.OpcodeUnhandledEscape
+                  || opcode == MotionProtocolConstants.OpcodeSetSelectionIndex
+                  || opcode == MotionProtocolConstants.OpcodeSetLineStyle
+                  || opcode == MotionProtocolConstants.OpcodeSetLineColorIndex
+                  || opcode == MotionProtocolConstants.OpcodeSetBodyColorIndex)
+            {
+                entry["arg1_u16"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                if (opcode == MotionProtocolConstants.OpcodeUnhandledEscape)
+                    entry["task_proc_addr"] = api.PeekLongint(taskBaseAddress + MotionProtocolConstants.TaskOffsetProcAddr);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeSaveDialog
+                  || opcode == MotionProtocolConstants.OpcodeOpenDialog
+                  || opcode == MotionProtocolConstants.OpcodeFileAssign
+                  || opcode == MotionProtocolConstants.OpcodeGetVariableAddr
+                  || opcode == MotionProtocolConstants.OpcodeGetTaskAddr
+                  || opcode == MotionProtocolConstants.OpcodeSetCaption)
+            {
+                int stringAddress = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                entry["str_ptr"] = stringAddress;
+                entry["str_val"] = api.ReadControllerString(stringAddress);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeSetBodyColorRgb
+                  || opcode == MotionProtocolConstants.OpcodeSetLineColorRgb)
+            {
+                entry["r"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg1);
+                entry["g"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg2);
+                entry["b"] = (int)api.PeekWord(mailboxAddress + MotionProtocolConstants.MbOffsetArg3);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeDrawLine
+                  || opcode == MotionProtocolConstants.OpcodeDrawDiamond
+                  || opcode == MotionProtocolConstants.OpcodeDrawRectangle
+                  || opcode == MotionProtocolConstants.OpcodeDrawEllipse
+                  || opcode == MotionProtocolConstants.OpcodeDrawRoundedRectangle
+                  || opcode == MotionProtocolConstants.OpcodeSetCoordinateFrame)
+            {
+                entry["x1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX1);
+                entry["y1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatY1);
+                entry["x2"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX2);
+                entry["y2"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatY2);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeDrawBitmap
+                  || opcode == MotionProtocolConstants.OpcodePaintBitmap)
+            {
+                entry["x1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX1);
+                entry["y1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatY1);
+                entry["x2"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX2);
+                entry["y2"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatY2);
+                int stringAddress = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetBitmapPathPtr);
+                entry["str_ptr"] = stringAddress;
+                entry["str_val"] = api.ReadControllerString(stringAddress);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeDrawText)
+            {
+                entry["x1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX1);
+                entry["y1"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatY1);
+                int stringAddress = api.PeekLongint(mailboxAddress + MotionProtocolConstants.MbOffsetArg2);
+                entry["str_ptr"] = stringAddress;
+                entry["str_val"] = api.ReadControllerString(stringAddress);
+            }
+            else if (opcode == MotionProtocolConstants.OpcodeSetTextHeight)
+            {
+                entry["height"] = (double)api.PeekSingle(mailboxAddress + MotionProtocolConstants.MbOffsetFloatX1);
+            }
+
+            return entry;
+        }
+
+        private static Dictionary<string, object> HandleCommand(MotionLibApi api, Dictionary<string, object> request)
+        {
+            string command = GetStr(request, "cmd");
+            switch (command)
             {
                 case "ping":
                     return Ok(new Dictionary<string, object>
@@ -372,12 +524,12 @@ namespace Snap2MotionBridge
 
                 case "load_dll":
                 {
-                    string path = GetStr(req, "dll_path");
-                    var bound = api.Load(path);
+                    string dllPath = GetStr(request, "dll_path");
+                    var boundExports = api.Load(dllPath);
                     return Ok(new Dictionary<string, object>
                     {
-                        { "dll_path", path },
-                        { "exports_bound", bound.Count },
+                        { "dll_path", dllPath },
+                        { "exports_bound", boundExports.Count },
                         { "mailbox_offset", api.MailboxOffset },
                     });
                 }
@@ -385,62 +537,46 @@ namespace Snap2MotionBridge
                 case "connect":
                 {
                     EnsureLoaded(api);
-                    short port = (short)GetInt(req, "port", 0);
-                    bool sim = GetBool(req, "simulation", false);
-                    short err1 = 0;
-                    int identity = 0;
+                    short port = (short)GetInt(request, "port", 0);
+                    bool useSimulation = GetBool(request, "simulation", false);
+                    short errorCodeStep1 = 0;
+                    int controllerIdentity = 0;
 
-                    if (sim)
+                    if (useSimulation)
                     {
-                        // 0x55AC = MotionLib32 offline/simulation mode (verified @ 0x005ffd75)
-                        api.InitializeServoSystem(port, 0x55AC, out err1);
+                        api.InitializeServoSystem(port, MotionProtocolConstants.ServoInitSimulation, out errorCodeStep1);
                         api.SimulationMode = true;
                         api.Connected = true;
-                        api.RefreshLayout();
-                        return Ok(new Dictionary<string, object>
-                        {
-                            { "err", (int)err1 },
-                            { "identity", 0 },
-                            { "simulation", true },
-                            { "task1", api.Task1Addr },
-                            { "task_stride", api.TaskStride },
-                            { "mb_status1", api.MailboxStatus1Addr },
-                            { "mb_status2", api.MailboxStatus2Addr },
-                            { "mb_reset1", api.MailboxReset1Addr },
-                            { "mb_reset2", api.MailboxReset2Addr },
-                            { "mb_offset", api.MailboxOffset },
-                        });
-                    }
-
-                    // Follow Snap2Motion.exe exact 2-step sequence (@ 0x00799e97 & 0x0079a34e):
-                    // Step 1: InitializeServoSystem(port, 0x55AA, out err) -> opens port
-                    api.InitializeServoSystem(port, 0x55AA, out err1);
-                    if (err1 == -200) // 0xFF38 = no hardware / simulation fallback
-                    {
-                        api.SimulationMode = true;
-                        api.Connected = true;
-                    }
-                    else if (err1 != 0)
-                    {
-                        return Err("InitializeServoSystem(0x55AA) failed with error code " + err1);
                     }
                     else
                     {
-                        identity = api.ReportControllerIdentity();
-                        // Step 2: InitializeServoSystem(port, 0x55AB, out err2) -> completes handshake
-                        short err2 = 0;
-                        api.InitializeServoSystem(port, 0x55AB, out err2);
-                        if (err2 != 0 && err2 != -200)
-                            return Err("InitializeServoSystem(0x55AB) failed with error code " + err2);
-                        api.SimulationMode = (err2 == -200);
-                        api.Connected = true;
+                        api.InitializeServoSystem(port, MotionProtocolConstants.ServoInitOpenPort, out errorCodeStep1);
+                        if (errorCodeStep1 == MotionProtocolConstants.ServoErrNoHardware)
+                        {
+                            api.SimulationMode = true;
+                            api.Connected = true;
+                        }
+                        else if (errorCodeStep1 != 0)
+                        {
+                            return Err("InitializeServoSystem(0x55AA) failed with error code " + errorCodeStep1);
+                        }
+                        else
+                        {
+                            controllerIdentity = api.ReportControllerIdentity();
+                            short errorCodeStep2 = 0;
+                            api.InitializeServoSystem(port, MotionProtocolConstants.ServoInitReadVectors, out errorCodeStep2);
+                            if (errorCodeStep2 != 0 && errorCodeStep2 != MotionProtocolConstants.ServoErrNoHardware)
+                                return Err("InitializeServoSystem(0x55AB) failed with error code " + errorCodeStep2);
+                            api.SimulationMode = (errorCodeStep2 == MotionProtocolConstants.ServoErrNoHardware);
+                            api.Connected = true;
+                        }
                     }
 
                     api.RefreshLayout();
                     return Ok(new Dictionary<string, object>
                     {
-                        { "err", (int)err1 },
-                        { "identity", identity },
+                        { "err", (int)errorCodeStep1 },
+                        { "identity", controllerIdentity },
                         { "simulation", api.SimulationMode },
                         { "task1", api.Task1Addr },
                         { "task_stride", api.TaskStride },
@@ -453,7 +589,6 @@ namespace Snap2MotionBridge
                 }
 
                 case "disconnect":
-                {
                     if (api.Handle != IntPtr.Zero && api.Connected)
                     {
                         try { api.PortRelease(); } catch { }
@@ -461,427 +596,306 @@ namespace Snap2MotionBridge
                         api.SimulationMode = false;
                     }
                     return Ok();
-                }
 
                 case "initialize_compiler":
-                {
                     EnsureLoaded(api);
                     api.InitializeCompiler();
                     return Ok();
-                }
 
                 case "compile":
                 {
                     EnsureLoaded(api);
-                    string src = GetStr(req, "source_path");
-                    string workDir = GetStr(req, "working_dir", "");
-                    string prevDir = null;
-                    if (!string.IsNullOrEmpty(workDir) && Directory.Exists(workDir))
+                    string sourcePath = GetStr(request, "source_path");
+                    string workingDir = GetStr(request, "working_dir", "");
+                    string previousDir = null;
+                    if (!string.IsNullOrEmpty(workingDir) && Directory.Exists(workingDir))
                     {
-                        prevDir = Directory.GetCurrentDirectory();
-                        Directory.SetCurrentDirectory(workDir);
+                        previousDir = Directory.GetCurrentDirectory();
+                        Directory.SetCurrentDirectory(workingDir);
                     }
                     try
                     {
-                        var errFile = new StringBuilder(512);
-                        var errMsg = new StringBuilder(512);
-                        short errLine, errCol, errCode;
-                        short res = api.Compile(src, errFile, out errLine, out errCol, out errCode, errMsg);
+                        var errorFileBuffer = new StringBuilder(MotionProtocolConstants.CompileErrorBufferChars);
+                        var errorMessageBuffer = new StringBuilder(MotionProtocolConstants.CompileErrorBufferChars);
+                        short errorLine, errorCol, errorCode;
+                        short compileReturnCode = api.Compile(
+                            sourcePath, errorFileBuffer, out errorLine, out errorCol, out errorCode, errorMessageBuffer
+                        );
                         return Ok(new Dictionary<string, object>
                         {
-                            { "success", res != 0 },
-                            { "ret", (int)res },
-                            { "err_file", errFile.ToString() },
-                            { "err_line", (int)errLine },
-                            { "err_col", (int)errCol },
-                            { "err_code", (int)errCode },
-                            { "err_msg", errMsg.ToString() },
+                            { "success", compileReturnCode != 0 },
+                            { "ret", (int)compileReturnCode },
+                            { "err_file", errorFileBuffer.ToString() },
+                            { "err_line", (int)errorLine },
+                            { "err_col", (int)errorCol },
+                            { "err_code", (int)errorCode },
+                            { "err_msg", errorMessageBuffer.ToString() },
                         });
                     }
                     finally
                     {
-                        if (prevDir != null)
-                            Directory.SetCurrentDirectory(prevDir);
+                        if (previousDir != null) Directory.SetCurrentDirectory(previousDir);
                     }
-                }
-
-                case "batch_query_symbols":
-                {
-                    EnsureLoaded(api);
-                    var varMap = new Dictionary<string, object>();
-                    var taskMap = new Dictionary<string, object>();
-                    object vObj;
-                    if (req.TryGetValue("variables", out vObj) && vObj is System.Collections.ArrayList)
-                    {
-                        foreach (object item in (System.Collections.ArrayList)vObj)
-                        {
-                            string nm = Convert.ToString(item, CultureInfo.InvariantCulture);
-                            if (!string.IsNullOrEmpty(nm))
-                                varMap[nm] = api.VariableAddr(nm);
-                        }
-                    }
-                    object tObj;
-                    if (req.TryGetValue("tasks", out tObj) && tObj is System.Collections.ArrayList)
-                    {
-                        foreach (object item in (System.Collections.ArrayList)tObj)
-                        {
-                            string nm = Convert.ToString(item, CultureInfo.InvariantCulture);
-                            if (!string.IsNullOrEmpty(nm))
-                                taskMap[nm] = api.TaskAddr(nm);
-                        }
-                    }
-                    return Ok(new Dictionary<string, object>
-                    {
-                        { "variables", varMap },
-                        { "tasks", taskMap },
-                    });
                 }
 
                 case "make_symtab_mark":
-                {
                     EnsureLoaded(api);
-                    if (api.MakeSymbolTableMark != null)
-                        api.MakeSymbolTableMark(GetInt(req, "mark", 1));
+                    if (api.MakeSymbolTableMark != null) api.MakeSymbolTableMark(GetInt(request, "mark", 1));
                     return Ok();
-                }
 
                 case "release_symtab_mark":
-                {
                     EnsureLoaded(api);
-                    if (api.ReleaseSymbolTableToMark != null)
-                        api.ReleaseSymbolTableToMark(GetInt(req, "mark", 1));
+                    if (api.ReleaseSymbolTableToMark != null) api.ReleaseSymbolTableToMark(GetInt(request, "mark", 1));
                     return Ok();
-                }
 
                 case "write_symbol_tree":
                 {
                     EnsureLoaded(api);
-                    string outPath = GetStr(req, "path");
-                    api.WriteOutSymbolTreeToCStringFilename(outPath);
-                    return Ok(new Dictionary<string, object> { { "path", outPath } });
+                    string outputPath = GetStr(request, "path");
+                    api.WriteOutSymbolTreeToCStringFilename(outputPath);
+                    return Ok(new Dictionary<string, object> { { "path", outputPath } });
+                }
+
+                case "write_assembly":
+                {
+                    EnsureLoaded(api);
+                    string outputPath = GetStr(request, "path");
+                    if (api.WriteOutAssemblyToCStringFilename != null)
+                        api.WriteOutAssemblyToCStringFilename(outputPath);
+                    return Ok(new Dictionary<string, object> { { "path", outputPath } });
+                }
+
+                case "write_object_code":
+                {
+                    EnsureLoaded(api);
+                    string outputPath = GetStr(request, "path");
+                    if (api.WriteOutObjectCodeToCStringFilename != null)
+                        api.WriteOutObjectCodeToCStringFilename(outputPath);
+                    return Ok(new Dictionary<string, object> { { "path", outputPath } });
                 }
 
                 case "variable_addr":
-                {
                     EnsureLoaded(api);
-                    int addr = api.VariableAddr(GetStr(req, "name"));
-                    return Ok(new Dictionary<string, object> { { "addr", addr } });
-                }
+                    return Ok(new Dictionary<string, object> { { "addr", api.VariableAddr(GetStr(request, "name")) } });
 
                 case "task_addr":
+                    EnsureLoaded(api);
+                    return Ok(new Dictionary<string, object> { { "addr", api.TaskAddr(GetStr(request, "name")) } });
+
+                case "batch_query_symbols":
                 {
                     EnsureLoaded(api);
-                    int addr = api.TaskAddr(GetStr(req, "name"));
-                    return Ok(new Dictionary<string, object> { { "addr", addr } });
+                    var variableMap = new Dictionary<string, object>();
+                    var taskMap = new Dictionary<string, object>();
+                    object variablesListObj;
+                    if (request.TryGetValue("variables", out variablesListObj) && variablesListObj is System.Collections.ArrayList)
+                        foreach (object item in (System.Collections.ArrayList)variablesListObj)
+                        {
+                            string symbolName = Convert.ToString(item, CultureInfo.InvariantCulture);
+                            if (!string.IsNullOrEmpty(symbolName)) variableMap[symbolName] = api.VariableAddr(symbolName);
+                        }
+                    object tasksListObj;
+                    if (request.TryGetValue("tasks", out tasksListObj) && tasksListObj is System.Collections.ArrayList)
+                        foreach (object item in (System.Collections.ArrayList)tasksListObj)
+                        {
+                            string symbolName = Convert.ToString(item, CultureInfo.InvariantCulture);
+                            if (!string.IsNullOrEmpty(symbolName)) taskMap[symbolName] = api.TaskAddr(symbolName);
+                        }
+                    return Ok(new Dictionary<string, object> { { "variables", variableMap }, { "tasks", taskMap } });
                 }
 
                 case "link_control_name":
-                {
                     EnsureLoaded(api);
-                    api.LinkUpControlAtName(GetStr(req, "name"), GetInt(req, "handle"));
+                    api.LinkUpControlAtName(GetStr(request, "name"), GetInt(request, "handle"));
                     return Ok();
-                }
 
                 case "inform_host_present":
-                {
                     EnsureLoaded(api);
                     api.InformDLLThatHostIsPresent();
                     return Ok();
-                }
 
                 case "begin_task":
                 {
                     EnsureLoaded(api);
-                    short esc = 0;
-                    api.BeginTask(GetInt(req, "addr"), ref esc);
-                    return Ok(new Dictionary<string, object> { { "escape_code", (int)esc } });
+                    short escapeCode = 0;
+                    api.BeginTask(GetInt(request, "addr"), ref escapeCode);
+                    return Ok(new Dictionary<string, object> { { "escape_code", (int)escapeCode } });
                 }
 
                 case "execute_task":
                 {
                     EnsureLoaded(api);
-                    short esc = 0;
-                    api.ExecuteTask(GetInt(req, "addr"), GetInt(req, "timeout", 0), ref esc);
-                    return Ok(new Dictionary<string, object> { { "escape_code", (int)esc } });
+                    short escapeCode = 0;
+                    api.ExecuteTask(GetInt(request, "addr"), GetInt(request, "timeout", 0), ref escapeCode);
+                    return Ok(new Dictionary<string, object> { { "escape_code", (int)escapeCode } });
                 }
 
                 case "abort_task":
                 {
                     EnsureLoaded(api);
-                    short esc = 0;
-                    api.AbortTask(GetInt(req, "addr"), ref esc);
-                    return Ok(new Dictionary<string, object> { { "escape_code", (int)esc } });
+                    short escapeCode = 0;
+                    api.AbortTask(GetInt(request, "addr"), ref escapeCode);
+                    return Ok(new Dictionary<string, object> { { "escape_code", (int)escapeCode } });
                 }
 
                 case "task_present":
                 {
                     EnsureLoaded(api);
-                    short esc = 0;
-                    bool present = api.TaskPresent(GetInt(req, "addr"), ref esc);
-                    return Ok(new Dictionary<string, object> { { "present", present }, { "escape_code", (int)esc } });
+                    short escapeCode = 0;
+                    bool isPresent = api.TaskPresent(GetInt(request, "addr"), ref escapeCode);
+                    return Ok(new Dictionary<string, object> { { "present", isPresent }, { "escape_code", (int)escapeCode } });
                 }
 
                 case "shutdown_tasks":
-                {
                     EnsureLoaded(api);
                     api.ShutdownTasks();
                     return Ok();
-                }
 
                 case "peek_byte":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekByte(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekByte(GetInt(request, "addr")) } });
                 case "peek_word":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekWord(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekWord(GetInt(request, "addr")) } });
                 case "peek_smallint":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekSmallInt(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", (int)api.PeekSmallInt(GetInt(request, "addr")) } });
                 case "peek_longint":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", api.PeekLongint(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", api.PeekLongint(GetInt(request, "addr")) } });
                 case "peek_single":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", (double)api.PeekSingle(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", (double)api.PeekSingle(GetInt(request, "addr")) } });
                 case "peek_double":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", api.PeekDouble(GetInt(req, "addr")) } });
-
+                    return Ok(new Dictionary<string, object> { { "value", api.PeekDouble(GetInt(request, "addr")) } });
                 case "get_string":
                     EnsureLoaded(api);
-                    return Ok(new Dictionary<string, object> { { "value", api.ReadControllerString(GetInt(req, "addr")) } });
+                    return Ok(new Dictionary<string, object> { { "value", api.ReadControllerString(GetInt(request, "addr")) } });
+
+                case "batch_peek_words":
+                {
+                    EnsureLoaded(api);
+                    var wordValues = new List<int>();
+                    object addressesListObj;
+                    if (request.TryGetValue("addrs", out addressesListObj) && addressesListObj is System.Collections.ArrayList)
+                        foreach (object item in (System.Collections.ArrayList)addressesListObj)
+                            wordValues.Add((int)api.PeekWord(Convert.ToInt32(item, CultureInfo.InvariantCulture)));
+                    return Ok(new Dictionary<string, object> { { "values", wordValues } });
+                }
 
                 case "poke_byte":
                     EnsureLoaded(api);
-                    api.PokeByte(GetInt(req, "addr"), (byte)GetInt(req, "value"));
+                    api.PokeByte(GetInt(request, "addr"), (byte)GetInt(request, "value"));
                     return Ok();
-
                 case "poke_word":
                     EnsureLoaded(api);
-                    api.PokeWord(GetInt(req, "addr"), (ushort)GetInt(req, "value"));
+                    api.PokeWord(GetInt(request, "addr"), (ushort)GetInt(request, "value"));
                     return Ok();
-
                 case "poke_smallint":
                     EnsureLoaded(api);
-                    api.PokeSmallInt(GetInt(req, "addr"), (short)GetInt(req, "value"));
+                    api.PokeSmallInt(GetInt(request, "addr"), (short)GetInt(request, "value"));
                     return Ok();
-
                 case "poke_longint":
                     EnsureLoaded(api);
-                    api.PokeLongint(GetInt(req, "addr"), GetInt(req, "value"));
+                    api.PokeLongint(GetInt(request, "addr"), GetInt(request, "value"));
                     return Ok();
-
                 case "poke_single":
                     EnsureLoaded(api);
-                    api.PokeSingle(GetInt(req, "addr"), (float)GetDouble(req, "value"));
+                    api.PokeSingle(GetInt(request, "addr"), (float)GetDouble(request, "value"));
                     return Ok();
-
                 case "poke_double":
                     EnsureLoaded(api);
-                    api.PokeDouble(GetInt(req, "addr"), GetDouble(req, "value"));
+                    api.PokeDouble(GetInt(request, "addr"), GetDouble(request, "value"));
                     return Ok();
-
                 case "set_string":
                     EnsureLoaded(api);
-                    api.SetString(GetInt(req, "addr"), GetStr(req, "value"));
+                    api.SetString(GetInt(request, "addr"), GetStr(request, "value"));
                     return Ok();
 
                 case "batch_poke_longint":
                 {
                     EnsureLoaded(api);
-                    var pairs = req["items"] as System.Collections.ArrayList;
-                    int count = 0;
+                    var pairs = request["items"] as System.Collections.ArrayList;
+                    int writtenCount = 0;
                     if (pairs != null)
-                    {
-                        foreach (object obj in pairs)
+                        foreach (object entryObj in pairs)
                         {
-                            var item = obj as Dictionary<string, object>;
-                            if (item != null)
+                            var pairDict = entryObj as Dictionary<string, object>;
+                            if (pairDict != null)
                             {
-                                api.PokeLongint(GetInt(item, "addr"), GetInt(item, "value"));
-                                count++;
+                                api.PokeLongint(GetInt(pairDict, "addr"), GetInt(pairDict, "value"));
+                                writtenCount++;
                             }
                         }
-                    }
-                    return Ok(new Dictionary<string, object> { { "count", count } });
+                    return Ok(new Dictionary<string, object> { { "count", writtenCount } });
                 }
 
                 case "poll_mailboxes":
                 {
                     EnsureLoaded(api);
-                    if (api.TaskStride == 0)
-                        api.RefreshLayout();
+                    if (api.TaskStride == 0) api.RefreshLayout();
 
-                    uint m1 = (uint)api.PeekLongint(api.MailboxStatus1Addr);
-                    uint m2 = (uint)api.PeekLongint(api.MailboxStatus2Addr);
-                    var items = new List<Dictionary<string, object>>();
+                    uint statusMaskLow = (uint)api.PeekLongint(api.MailboxStatus1Addr);
+                    uint statusMaskHigh = (uint)api.PeekLongint(api.MailboxStatus2Addr);
+                    var entries = new List<Dictionary<string, object>>();
 
-                    if (m1 != 0 || m2 != 0)
+                    if (statusMaskLow != 0 || statusMaskHigh != 0)
                     {
-                        for (int bit = 0; bit < 64; bit++)
+                        for (int bitIndex = 0; bitIndex < MotionProtocolConstants.MailboxSlotCount; bitIndex++)
                         {
-                            bool active = bit < 32
-                                ? ((m1 & (1u << bit)) != 0)
-                                : ((m2 & (1u << (bit - 32))) != 0);
-                            if (!active) continue;
-
-                            int taskBase = api.Task1Addr + bit * api.TaskStride;
-                            int mb = taskBase + api.MailboxOffset;
-                            ushort opcode = api.PeekWord(mb);
-
-                            var entry = new Dictionary<string, object>
-                            {
-                                { "bit", bit },
-                                { "task_base", taskBase },
-                                { "mb_base", mb },
-                                { "opcode", (int)opcode },
-                            };
-
-                            if (opcode != 0 && opcode != 0xC8)
-                            {
-                                int handle = api.PeekLongint(mb + 0x04);
-                                entry["handle"] = handle;
-
-                                // Read opcode-specific fields in one batch to avoid extra IPC round-trips
-                                if (opcode == 0x0D || opcode == 0x0E)
-                                {
-                                    ushort flags = api.PeekWord(mb + 0x30);
-                                    entry["flags"] = (int)flags;
-                                    int typeCode = flags & 0xFF00;
-                                    if (opcode == 0x0D)
-                                    {
-                                        if (typeCode == 0x0100)
-                                            entry["val_i32"] = api.PeekLongint(mb + 0x1C);
-                                        else if (typeCode == 0x0200)
-                                            entry["val_i16"] = (int)api.PeekSmallInt(mb + 0x0A);
-                                        else if (typeCode == 0x0300)
-                                            entry["val_u16"] = (int)api.PeekWord(mb + 0x0A);
-                                        else if (typeCode == 0x0400)
-                                        {
-                                            int sptr = api.PeekLongint(mb + 0x0A);
-                                            entry["str_ptr"] = sptr;
-                                            entry["str_val"] = api.ReadControllerString(sptr);
-                                        }
-                                        else if (typeCode == 0x0500)
-                                            entry["val_f32"] = (double)api.PeekSingle(mb + 0x1C);
-                                        else if (typeCode == 0x0600)
-                                            entry["val_f64"] = api.PeekDouble(mb + 0x1C);
-                                    }
-                                    else // 0x0E Read/Readln: destination pointer is at +0x0A
-                                    {
-                                        entry["dst_ptr"] = api.PeekLongint(mb + 0x0A);
-                                    }
-                                }
-                                else if (opcode == 0x02) // SetDecimalPlace(width=+0x0c, decimals=+0x0a)
-                                {
-                                    entry["arg1_u16"] = (int)api.PeekWord(mb + 0x0A);
-                                    entry["arg2_u16"] = (int)api.PeekWord(mb + 0x0C);
-                                }
-                                else if (opcode == 0x01 || opcode == 0x09 || opcode == 0xB4 || opcode == 0x7D || opcode == 0x7E || opcode == 0x82)
-                                {
-                                    entry["arg1_u16"] = (int)api.PeekWord(mb + 0x0A);
-                                    if (opcode == 0x09)
-                                        entry["task_proc_addr"] = api.PeekLongint(taskBase + 0x10);
-                                }
-                                else if (opcode == 0x75 || opcode == 0x76 || opcode == 0x77 || opcode == 0xE6 || opcode == 0xE7 || opcode == 0xE9)
-                                {
-                                    int sptr = api.PeekLongint(mb + 0x0A);
-                                    entry["str_ptr"] = sptr;
-                                    entry["str_val"] = api.ReadControllerString(sptr);
-                                }
-                                else if (opcode == 0x83 || opcode == 0x84)
-                                {
-                                    entry["r"] = (int)api.PeekWord(mb + 0x0A);
-                                    entry["g"] = (int)api.PeekWord(mb + 0x0C);
-                                    entry["b"] = (int)api.PeekWord(mb + 0x0E);
-                                }
-                                else if (opcode == 0x1E || opcode == 0x1F || opcode == 0x20 || opcode == 0x21 || opcode == 0x22 || opcode == 0x80)
-                                {
-                                    // 4-Single geometry: DrawLine, DrawDiamond, DrawRectangle, DrawEllipse, DrawRoundedRectangle, SetCoordinateFrame
-                                    entry["x1"] = (double)api.PeekSingle(mb + 0x1C);
-                                    entry["y1"] = (double)api.PeekSingle(mb + 0x20);
-                                    entry["x2"] = (double)api.PeekSingle(mb + 0x24);
-                                    entry["y2"] = (double)api.PeekSingle(mb + 0x28);
-                                }
-                                else if (opcode == 0x24 || opcode == 0x25)
-                                {
-                                    // DrawBitMap / PaintBitMap: 4 Singles + filename string ptr at +0x2c
-                                    entry["x1"] = (double)api.PeekSingle(mb + 0x1C);
-                                    entry["y1"] = (double)api.PeekSingle(mb + 0x20);
-                                    entry["x2"] = (double)api.PeekSingle(mb + 0x24);
-                                    entry["y2"] = (double)api.PeekSingle(mb + 0x28);
-                                    int sptr = api.PeekLongint(mb + 0x2C);
-                                    entry["str_ptr"] = sptr;
-                                    entry["str_val"] = api.ReadControllerString(sptr);
-                                }
-                                else if (opcode == 0x26)
-                                {
-                                    // DrawText: (x=+0x1c, y=+0x20, string ptr at +0x0c)
-                                    entry["x1"] = (double)api.PeekSingle(mb + 0x1C);
-                                    entry["y1"] = (double)api.PeekSingle(mb + 0x20);
-                                    int sptr = api.PeekLongint(mb + 0x0C);
-                                    entry["str_ptr"] = sptr;
-                                    entry["str_val"] = api.ReadControllerString(sptr);
-                                }
-                                else if (opcode == 0x27)
-                                {
-                                    // SetTextHeight: Single at +0x1c
-                                    entry["height"] = (double)api.PeekSingle(mb + 0x1C);
-                                }
-                            }
-                            items.Add(entry);
+                            bool isActive = bitIndex < 32
+                                ? ((statusMaskLow & (1u << bitIndex)) != 0)
+                                : ((statusMaskHigh & (1u << (bitIndex - 32))) != 0);
+                            if (!isActive) continue;
+                            entries.Add(ReadMailboxEntry(api, bitIndex));
                         }
                     }
-
                     return Ok(new Dictionary<string, object>
                     {
-                        { "mask1", (long)m1 },
-                        { "mask2", (long)m2 },
-                        { "items", items },
+                        { "mask1", (long)statusMaskLow },
+                        { "mask2", (long)statusMaskHigh },
+                        { "items", entries },
                     });
                 }
 
                 case "ack_mailbox":
                 {
                     EnsureLoaded(api);
-                    int bit = GetInt(req, "bit");
-                    int mb = GetInt(req, "mb_base");
-
-                    // Apply optional write-backs before acknowledging the mailbox bit
-                    object v;
-                    if (req.TryGetValue("err_word", out v) && v != null)
-                        api.PokeSmallInt(mb + 0x08, (short)Convert.ToInt32(v, CultureInfo.InvariantCulture));
-                    if (req.TryGetValue("arg1_word", out v) && v != null)
-                        api.PokeWord(mb + 0x0A, (ushort)Convert.ToInt32(v, CultureInfo.InvariantCulture));
-                    if (req.TryGetValue("val_longint", out v) && v != null)
-                        api.PokeLongint(mb + 0x1C, Convert.ToInt32(v, CultureInfo.InvariantCulture));
-
-                    if (req.TryGetValue("dst_ptr", out v) && v != null)
+                    int bitIndex = GetInt(request, "bit");
+                    int mailboxAddress = GetInt(request, "mb_base");
+                    object rawValue;
+                    if (request.TryGetValue("err_word", out rawValue) && rawValue != null)
+                        api.PokeSmallInt(
+                            mailboxAddress + MotionProtocolConstants.MbOffsetErrWord,
+                            (short)Convert.ToInt32(rawValue, CultureInfo.InvariantCulture)
+                        );
+                    if (request.TryGetValue("arg1_word", out rawValue) && rawValue != null)
+                        api.PokeWord(
+                            mailboxAddress + MotionProtocolConstants.MbOffsetArg1,
+                            (ushort)Convert.ToInt32(rawValue, CultureInfo.InvariantCulture)
+                        );
+                    if (request.TryGetValue("val_longint", out rawValue) && rawValue != null)
+                        api.PokeLongint(
+                            mailboxAddress + MotionProtocolConstants.MbOffsetValue32Or64,
+                            Convert.ToInt32(rawValue, CultureInfo.InvariantCulture)
+                        );
+                    if (request.TryGetValue("dst_ptr", out rawValue) && rawValue != null)
                     {
-                        int dst = Convert.ToInt32(v, CultureInfo.InvariantCulture);
-                        string dstType = GetStr(req, "dst_type");
-                        if (dstType == "longint")
-                            api.PokeLongint(dst, GetInt(req, "dst_val"));
-                        else if (dstType == "smallint" || dstType == "boolean")
-                            api.PokeSmallInt(dst, (short)GetInt(req, "dst_val"));
-                        else if (dstType == "single")
-                            api.PokeSingle(dst, (float)GetDouble(req, "dst_val"));
-                        else if (dstType == "double")
-                            api.PokeDouble(dst, GetDouble(req, "dst_val"));
-                        else if (dstType == "string")
-                            api.SetString(dst, GetStr(req, "dst_val"));
+                        int destinationAddress = Convert.ToInt32(rawValue, CultureInfo.InvariantCulture);
+                        string destinationType = GetStr(request, "dst_type");
+                        if (destinationType == "longint") api.PokeLongint(destinationAddress, GetInt(request, "dst_val"));
+                        else if (destinationType == "smallint" || destinationType == "boolean")
+                            api.PokeSmallInt(destinationAddress, (short)GetInt(request, "dst_val"));
+                        else if (destinationType == "single")
+                            api.PokeSingle(destinationAddress, (float)GetDouble(request, "dst_val"));
+                        else if (destinationType == "double")
+                            api.PokeDouble(destinationAddress, GetDouble(request, "dst_val"));
+                        else if (destinationType == "string")
+                            api.SetString(destinationAddress, GetStr(request, "dst_val"));
                     }
-
-                    if (bit < 32)
-                        api.PokeLongint(api.MailboxReset1Addr, unchecked((int)(1u << bit)));
-                    else
-                        api.PokeLongint(api.MailboxReset2Addr, unchecked((int)(1u << (bit - 32))));
-
+                    if (bitIndex < 32) api.PokeLongint(api.MailboxReset1Addr, unchecked((int)(1u << bitIndex)));
+                    else api.PokeLongint(api.MailboxReset2Addr, unchecked((int)(1u << (bitIndex - 32))));
                     return Ok();
                 }
 
@@ -889,7 +903,7 @@ namespace Snap2MotionBridge
                     return Ok(new Dictionary<string, object> { { "quit", true } });
 
                 default:
-                    return Err("Unknown command: " + cmd);
+                    return Err("Unknown command: " + command);
             }
         }
 
@@ -898,24 +912,23 @@ namespace Snap2MotionBridge
             Console.InputEncoding = Encoding.UTF8;
             Console.OutputEncoding = Encoding.UTF8;
 
-            // Optional CLI selftest: MotionBridge32.exe --selftest <path_to_MotionLib32.dll>
             if (args.Length >= 2 && args[0] == "--selftest")
             {
                 try
                 {
                     using (var api = new MotionLibApi())
                     {
-                        var bound = api.Load(args[1]);
-                        short err;
-                        api.InitializeServoSystem(0, 0x55AC, out err);
+                        var boundExports = api.Load(args[1]);
+                        short errorCode;
+                        api.InitializeServoSystem(0, MotionProtocolConstants.ServoInitSimulation, out errorCode);
                         api.RefreshLayout();
-                        var report = new Dictionary<string, object>
+                        Console.WriteLine(Json.Serialize(new Dictionary<string, object>
                         {
                             { "ok", true },
                             { "arch", IntPtr.Size == 4 ? "x86" : "x64" },
                             { "dll_path", args[1] },
-                            { "exports_bound", bound.Count },
-                            { "sim_init_err", (int)err },
+                            { "exports_bound", boundExports.Count },
+                            { "sim_init_err", (int)errorCode },
                             { "task1", api.Task1Addr },
                             { "task_stride", api.TaskStride },
                             { "mb_status1", api.MailboxStatus1Addr },
@@ -923,8 +936,7 @@ namespace Snap2MotionBridge
                             { "mb_reset1", api.MailboxReset1Addr },
                             { "mb_reset2", api.MailboxReset2Addr },
                             { "mb_offset", api.MailboxOffset },
-                        };
-                        Console.WriteLine(Json.Serialize(report));
+                        }));
                         return 0;
                     }
                 }
@@ -942,26 +954,25 @@ namespace Snap2MotionBridge
                 {
                     line = line.Trim();
                     if (line.Length == 0) continue;
-                    Dictionary<string, object> resp;
+                    Dictionary<string, object> response;
                     bool shouldQuit = false;
                     try
                     {
-                        var req = Json.Deserialize<Dictionary<string, object>>(line);
-                        if (req == null)
-                            resp = Err("Invalid JSON request");
+                        var request = Json.Deserialize<Dictionary<string, object>>(line);
+                        if (request == null) response = Err("Invalid JSON request");
                         else
                         {
-                            resp = HandleCommand(api, req);
-                            object q;
-                            if (resp.TryGetValue("quit", out q) && q is bool && (bool)q)
+                            response = HandleCommand(api, request);
+                            object quitValue;
+                            if (response.TryGetValue("quit", out quitValue) && quitValue is bool && (bool)quitValue)
                                 shouldQuit = true;
                         }
                     }
                     catch (Exception ex)
                     {
-                        resp = Err(ex.GetType().Name + ": " + ex.Message);
+                        response = Err(ex.GetType().Name + ": " + ex.Message);
                     }
-                    Console.WriteLine(Json.Serialize(resp));
+                    Console.WriteLine(Json.Serialize(response));
                     Console.Out.Flush();
                     if (shouldQuit) break;
                 }

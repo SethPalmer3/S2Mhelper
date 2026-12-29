@@ -1,6 +1,6 @@
 # 05 — Fast-Attach Custom PC UI Host (`ui_host`)
 
-This document describes the standalone custom PC UI application in `ui_host/`, which renders any Snap2Motion `.DSM` (or decompiled `.json`) project and communicates directly with `MotionLib32.dll` **without recompiling on every restart**.
+This document describes the standalone custom PC UI host (`ui_host/` + `snap2motion/ui/`), which renders any Snap2Motion `.DSM`, `.json`, split workspace, **or pure-Python `snap2motion.Project`** and communicates directly with `MotionLib32.dll` **without recompiling on every restart**.
 
 ---
 
@@ -55,18 +55,19 @@ To keep the UI host zero-dependency and compatible with standard 64-bit Python +
 
 | File | Responsibility |
 | :--- | :--- |
-| `ui_host/MotionBridge32.cs` | 32-bit x86 C# bridge wrapping 36 verified `MotionLib32.dll` `stdcall` exports over newline-delimited JSON-RPC. |
-| `ui_host/MotionBridge32.exe` | Pre-built 32-bit x86 executable (no external NuGet packages; uses Windows `.NET Framework 4.x`). |
+| `ui_host/MotionBridge32.cs` | 32-bit x86 C# bridge wrapping 36 verified `MotionLib32.dll` `stdcall` exports over newline-delimited JSON-RPC (synced with `snap2motion/hardware/bridge/MotionBridge32.cs`; supports `batch_peek_words` and full `--selftest` layout fields). |
+| `ui_host/MotionBridge32.exe` | Pre-built 32-bit x86 executable (auto-discovered by `snap2motion.hardware.dll_client` on 64-bit Windows). |
 | `ui_host/build_bridge.ps1` | Recompiles `MotionBridge32.exe` using `C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /platform:x86`. |
-| `ui_host/bridge_client.py` | Thread-safe Python client (`MotionBridgeClient`) plus in-memory `MockMotionBridge` for offline testing. |
-| `ui_host/symbol_cache.py` | `.symcache.json` load/save, SHA-256 staleness checks, `SymbolTree.lst` parser, and `compile_project_and_cache_symbols()`. |
-| `ui_host/mailbox_service.py` | Complete Snap2Motion shared-memory mailbox dispatcher (UI controls, 2D plate drawing, `Prompter`, `TListBox`, dialogs, and `TFile` host I/O). |
+| `ui_host/bridge_client.py` | Thin compatibility re-export shim → `snap2motion/hardware/dll_client.py` (`MotionBridgeClient` / `Bridge32MotionDll`, `MockMotionBridge` / `MockMotionDll`, `DirectCtypesMotionDll`, `PosixSharedLibMotionDll`). |
+| `ui_host/symbol_cache.py` | Thin compatibility re-export shim → `snap2motion/hardware/symcache.py` (`SymbolCache`, `parse_symbol_tree_text`, `collect_project_symbol_paths`, `compile_project_and_cache_symbols`). |
+| `ui_host/mailbox_service.py` | Thin compatibility re-export shim → `snap2motion/hardware/mailbox.py` (complete Snap2Motion shared-memory mailbox dispatcher, 2D plate drawing, `Prompter`, `confirm_prompts`, and `TFile` host I/O). |
 | `ui_host/sim_parser.py` | Douloi Pascal AST nodes & recursive-descent parser used by `OfflineSimulator`. |
 | `ui_host/offline_sim.py` | In-process Douloi Pascal cooperative RTOS scheduler (`OfflineSimulator`), virtual axes/I/O, JSON snapshots, and `register_physics_hook()` extension API. |
-| `ui_host/tk_adapters.py` | Delphi `TColor`/font mapping and Tkinter widget adapters (`TkPlateAdapter`, `TkButtonAdapter`, `TkStaticAdapter`, `TkEditorAdapter`, `TkListBoxAdapter`, `TkComboBoxAdapter`, `TkPrompterAdapter`). |
-| `ui_host/sim_inspector.py` | Non-modal live **Sim I/O & Axes** inspector (`SimInspectorWindow`) for toggling I/O, watching axes, editing variables, managing tasks, and saving/loading snapshots. |
-| `ui_host/dsm_ui_app.py` | Standalone Tkinter GUI application rendering `.DSM` projects and managing attach/compile/re-attach/heartbeat/logging lifecycles. |
-| `tests/test_ui_host.py` | Automated project-agnostic test suite (32-bit DLL selftest, real `MotionLib32.dll` compile of a multi-plate `.DSM`, mailbox protocol, plate drawing, dropdown listboxes, `LED Chase.dsm` canvas sim, custom physics hooks, snapshots, session log files, `TBitmapPart`, and **Re-Attach (Keep Running)**). |
+| `ui_host/tk_adapters.py` | Thin compatibility re-export shim → `snap2motion/ui/tk_widgets.py` & `snap2motion/models.py` (Delphi `TColor`/font mapping, Tkinter control adapters, lazy `on_materialize` plate creation, and coordinate HUD helpers). |
+| `ui_host/sim_inspector.py` | Non-modal live **Sim I/O & Axes** inspector (`SimInspectorWindow`) for `OfflineSimulator`. |
+| `ui_host/dsm_ui_app.py` | Standalone Tkinter `.DSM` UI host (`Snap2MotionUIApp`) with `--attach-only`, heartbeat polling, session logging, and Fast-Attach / Re-Attach lifecycles. |
+| `snap2motion/ui/tk_host.py` | Native Tkinter SDK host (`TkSnap2MotionApp` & `TkProjectFrame`) adding `.py` project support, `TkMainThreadBridge` thread-safe worker marshalling, non-destructive `TkRuntimeInspector`, `--show-coords`, non-blocking **Confirm Prompts**, and `--attach-only`. |
+| `tests/test_ui_host.py` | Automated project-agnostic test suite (color conversion, 32-bit DLL selftest, real `MotionLib32.dll` compile, mailbox protocol, plate drawing, dropdown listboxes, `LED Chase.dsm` sim, physics hooks, snapshots, session logs, `TBitmapPart`, and **Re-Attach**; gracefully skips live Tk tests on headless Linux without `$DISPLAY`). |
 
 ---
 
@@ -74,26 +75,33 @@ To keep the UI host zero-dependency and compatible with standard 64-bit Python +
 
 ### Command-Line Launch
 
-Run from `snap2motion_compiler/`:
+Run from `S2Mhelper/`:
 
-```powershell
+```bash
 # Launch the UI Host directly (opens empty window with "Open .DSM..."):
-python s2m.py
+python3 s2m.py
 
-# Open a .DSM project in Offline Simulation Mode (buttons & tasks run live):
-python s2m.py ui path\to\project.dsm --target oem-2t
+# Open a .DSM, .json, or --split workspace project in Offline Simulation Mode:
+python3 s2m.py ui path/to/project.dsm --target oem-2t
 
-# Open in static Offline Preview Mode (no simulated code execution):
-python s2m.py ui path\to\project.dsm --target oem-2t --no-sim
+# Open a Python SDK project with live placement coordinate HUD (--show-coords):
+python3 s2m.py ui snap2motion/examples/dual_axis_multitask_demo.py --show-coords
 
-# Open and immediately Fast-Attach on COM port 0 (auto-detect):
-python s2m.py ui path\to\project.dsm --target oem-2t --port 0 --auto-attach
+# Minimal operator attach-only UI (Attach, Port, Disconnect, Plates & Prompter only):
+python3 s2m.py ui path/to/project.dsm --attach-only --port 1
 
-# Open a --split workspace directory directly, or disable session log files:
-python s2m.py ui path\to\project_ws --target oem-2t --no-log-file
+# Fast-Attach directly (GUI or headless):
+python3 s2m.py attach path/to/project.dsm --target oem-2t --port 0
+python3 s2m.py attach path/to/project.py --target oem-2t --port 0 --headless
+
+# Compile once via MotionLib32 & flash controller (saves .symcache.json):
+python3 s2m.py flash path/to/project.dsm --target oem-2t --port 0
+
+# Static preview (no simulated code), or disable session log files:
+python3 s2m.py ui path/to/project.dsm --target oem-2t --no-sim --no-log-file
 
 # Specify a custom Snap2Motion installation directory or explicit COM port:
-python s2m.py ui path\to\project.dsm --target cub --port 3 --snap-dir "C:\Program Files (x86)\Snap2Motion"
+python3 s2m.py ui path/to/project.dsm --target cub --port 3 --snap-dir "C:\Program Files (x86)\Snap2Motion"
 ```
 
 ### Toolbar Controls
@@ -276,6 +284,8 @@ Saved automatically alongside the `.DSM` file as `<project>.<target>.symcache.js
 ```json
 {
   "format": "snap2motion_symcache_v1",
+  "project_name": "project.dsm",
+  "source_sha256": "...",
   "dsm_path": "project.dsm",
   "dsm_sha256": "...",
   "target": "oem-2t",
@@ -294,14 +304,14 @@ Saved automatically alongside the `.DSM` file as `<project>.<target>.symcache.js
 }
 ```
 
-On Fast-Attach, `SymbolCache.matches_dsm()` checks the `.DSM` file's SHA-256 hash against `dsm_sha256` and alerts you if the `.DSM` was modified since the cache was built.
+On Fast-Attach, `SymbolCache.matches_dsm()` checks the `.DSM` file's SHA-256 hash against `dsm_sha256` (and `SymbolCache.matches_hash()` checks generated Pascal source hashes for Python SDK projects) to alert you if the project was modified since the cache was built.
 
 ### Automated Verification Suite
 
-Run all tests (compiler, decompiler, and UI host) from the repository root:
+Run all 3 test suites (`tests/test_compiler.py`, `tests/test_ui_host.py`, and `snap2motion/tests/test_snap2motion_sdk.py`) from the repository root:
 
-```powershell
-python s2m.py test
+```bash
+python3 s2m.py test
 ```
 
 `tests/test_ui_host.py` verifies:

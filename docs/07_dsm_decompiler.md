@@ -43,8 +43,16 @@ python s2m.py merge project_ws project_rebuilt.dsm
 # Heuristically trim dead code, unused vars, empty button stubs & repeated call pairs (with compiled size report):
 python s2m.py trim project.dsm project_slim.dsm --target oem-2t-512 --flash --verbose
 
-# One-command pre-flight verification (decompiler + Python compiler/quirks + real MotionLib32.dll + symcache):
+# One-command pre-flight verification (optional SDK check + decompiler + Python compiler/quirks + MotionLib32.dll):
 python s2m.py verify project.dsm --target oem-2t --strict --save-cache
+
+# The same verbs also accept pure-Python snap2motion.Project files (or path.py:factory specs):
+python s2m.py info my_app.py
+python s2m.py check my_app.py --strict
+python s2m.py convert my_app.py my_app.dsm
+python s2m.py split my_app.py my_app_ws
+python s2m.py export-pascal my_app.py ./pascal_out --target oem-2t
+python s2m.py verify my_app.py --target oem-2t --skip-dll
 ```
 
 *(Direct equivalents `python dsm_decompiler.py ...` and `python verify_project.py ...` also work identically.)*
@@ -87,10 +95,11 @@ When you run `python s2m.py split project.dsm project_ws`:
 
 ### Pre-Flight Verifier (`verify_project.py`)
 
-`verify_project.py` chains all three verification layers into a single command (accepting `.dsm`, `.json`, or a `--split` workspace directory):
+`verify_project.py` chains up to four verification layers into a single command (accepting `.py` / `module:factory`, `.dsm`, `.json`, or a `--split` workspace directory):
 
+0. **Stage 0 (`snap2motion.Project.validate()`, `.py` inputs only)**: Validates Python SDK declarations, identifiers, and Python-to-Douloi-Pascal transpilation before converting to `DouloiProject`.
 1. **Stage 1 (`dsm_decompiler.py`)**: Structural validation, Pascal syntax/forward checks, and strict round-trip parse.
-2. **Stage 2 (`dsm_compiler.py`)**: Full Python Douloi Pascal compilation + `[Snap2Motion quirk]` analysis (fails by default on any quirk warning; pass `--allow-quirks` to override).
+2. **Stage 2 (`dsm_compiler.py`)**: Full Python Douloi Pascal compilation + `[Snap2Motion quirk]` analysis (fails by default on any quirk warning; pass `--allow-quirks` to override). On Linux/macOS without vendor `standard.inc`, automatically compiles against `douloi_compiler`'s standalone built-in definitions.
 3. **Stage 3 (`MotionLib32.dll` via `MotionBridge32.exe`)**: Real vendor 32-bit DLL compilation in simulation mode, plus optional `--save-cache` to write `<project>.<target>.symcache.json` for Fast-Attach UI startup (pass `--skip-dll` to skip Stage 3).
 
 ---
@@ -128,6 +137,11 @@ project.dump_json("project_updated.json")
 # 5. Trim unused stubs, dead procedures/variables & repeated call pairs
 trim_report = project.trim(measure_target="oem-2t-512", compile_to_flash=True)
 print(trim_report.format(verbose=True))
+
+# 6. Convert bidirectionally with the pure-Python `snap2motion.Project` SDK
+import snap2motion as s2m
+sdk_proj = s2m.Project.from_douloi_project(project, target="oem-2t")
+douloi_proj = sdk_proj.to_douloi_project()
 ```
 
 ### Key `DouloiProject` Methods

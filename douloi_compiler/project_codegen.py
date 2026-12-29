@@ -54,6 +54,7 @@ def generate_standard_aut(
     profile: TargetProfile,
     compile_to_flash: bool = False,
     standard_inc_name: str = "standard.inc",
+    include_extra_inc: bool = True,
 ) -> str:
     """Generate standard.aut matching Snap2Motion.exe CompileStandard @ 0x0079a990."""
     lines: list[str] = ["{Generated standard.aut from Snap2Motion project}"]
@@ -66,10 +67,12 @@ def generate_standard_aut(
             lines.append(definition.strip())
     # Controller type constant
     lines.append(f"const {profile.controller_const}={profile.controller_const_val};")
-    lines.append(f"{{$I {standard_inc_name}}}")
-    extra_inc = getattr(project.footer, "extra_text", "").strip()
-    if extra_inc and extra_inc.lower().endswith((".enc", ".inc", ".pas", ".aut")):
-        lines.append(f"{{$I {extra_inc}}}")
+    if standard_inc_name.strip():
+        lines.append(f"{{$I {standard_inc_name.strip()}}}")
+    if include_extra_inc:
+        extra_inc = getattr(project.footer, "extra_text", "").strip()
+        if extra_inc and extra_inc.lower().endswith((".enc", ".inc", ".pas", ".aut")):
+            lines.append(f"{{$I {extra_inc}}}")
     return "\n".join(l for l in lines if l is not None) + "\n"
 
 
@@ -650,10 +653,17 @@ def generate_project_pascal(
     target: str | TargetProfile = "cub",
     compile_to_flash: bool = False,
     standard_inc_name: str = "standard.inc",
+    include_extra_inc: bool = True,
 ) -> GeneratedProjectSource:
     """Generate both `standard.aut` and `source.aut` for a parsed `DouloiProject`."""
     profile = TARGET_PROFILES[target.lower()] if isinstance(target, str) else target
     return GeneratedProjectSource(
-        standard_aut=generate_standard_aut(project, profile, compile_to_flash, standard_inc_name),
+        standard_aut=generate_standard_aut(
+            project,
+            profile,
+            compile_to_flash,
+            standard_inc_name,
+            include_extra_inc=include_extra_inc,
+        ),
         source_aut=generate_source_aut(project),
     )

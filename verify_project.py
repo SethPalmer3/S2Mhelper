@@ -47,16 +47,15 @@ class StageResult:
     messages: list[str]
 
 
-def _load_any_project(input_path: Path) -> dd.DouloiProject:
-    if input_path.is_dir():
-        return dd.DouloiProject.load_workspace(input_path)
-    if input_path.suffix.lower() == ".json":
-        return dd.DouloiProject.load_json(input_path)
-    return dd.DouloiProject.load(input_path, strict=True)
+def _load_any_project(input_path: Path | str) -> tuple[dd.DouloiProject, Path, Any | None]:
+    from snap2motion.loader import load_douloi_project
+
+    dp, base_dir, _kind, sdk_proj = load_douloi_project(input_path, strict=True)
+    return dp, base_dir, sdk_proj
 
 
 def verify_project(
-    input_path: Path,
+    input_path: Path | str,
     *,
     target: str = "oem-2t",
     snap_dir: Path = DEFAULT_SNAP_DIR,
@@ -74,12 +73,29 @@ def verify_project(
         raise ValueError(f"Unsupported target {target!r}. Expected one of: {', '.join(sorted(TARGET_PROFILES))}")
 
     # ------------------------------------------------------------------
-    # Stage 1: DSM Format & Douloi Pascal Validation
+    # Stage 1: Python SDK (optional) + DSM Format & Pascal Validation
     # ------------------------------------------------------------------
     t0 = time.perf_counter()
     project: dd.DouloiProject | None = None
+    base_dir = Path(input_path).resolve().parent if isinstance(input_path, Path) and input_path.is_file() else Path.cwd()
+    sdk_proj: Any | None = None
     try:
-        project = _load_any_project(input_path)
+        project, base_dir, sdk_proj = _load_any_project(input_path)
+        if sdk_proj is not None:
+            sdk_issues = sdk_proj.validate()
+            sdk_errs = [i for i in sdk_issues if i.severity == "error"]
+            sdk_warns = [i for i in sdk_issues if i.severity != "error"]
+            results.append(StageResult(
+                name="0. Python SDK Project Validation",
+                status="FAIL" if sdk_errs else "PASS",
+                elapsed_s=time.perf_counter() - t0,
+                detail=f"{len(sdk_errs)} error(s), {len(sdk_warns)} warning(s)",
+                messages=[str(i) for i in sdk_issues],
+            ))
+            if sdk_errs:
+                return False, results
+            t0 = time.perf_counter()
+
         report = project.validate(auto_fix=auto_fix, strict_refs=strict)
         msgs: list[str] = [iss.format() for iss in report.issues]
         if report.ok:
@@ -120,10 +136,19 @@ def verify_project(
     profile = TARGET_PROFILES[target_key]
     std_dir = snap_dir / profile.standard_inc_dir
     try:
-        search_dirs = [input_path.resolve().parent if input_path.is_file() else input_path.resolve()]
+        search_dirs = [base_dir]
         if std_dir.is_dir():
             search_dirs.append(std_dir)
-        gen = generate_project_pascal(project, target=profile, compile_to_flash=compile_to_flash)
+        has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
+        extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
+        has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+        gen = generate_project_pascal(
+            project,
+            target=profile,
+            compile_to_flash=compile_to_flash,
+            standard_inc_name="standard.inc" if has_standard_inc else "",
+            include_extra_inc=has_extra_inc,
+        )
         compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
         compiler.compile_source(gen.standard_aut, filename="standard.aut")
         compiler.compile_source(gen.source_aut, filename="source.aut")
@@ -139,9 +164,10 @@ def verify_project(
                 messages=quirks,
             ))
             return False, results
+        inc_note = "" if has_standard_inc else ", standalone builtins"
         detail = (
             f"Data={comp.data_used} B, SRAM={comp.sram_code_used} B, "
-            f"Labels={len(comp.label_addresses)}, Quirks={len(quirks)}, OtherWarnings={len(other_warns)}"
+            f"Labels={len(comp.label_addresses)}, Quirks={len(quirks)}, OtherWarnings={len(other_warns)}{inc_note}"
         )
         results.append(StageResult(
             name="2. Python Compiler & Quirk Check",
@@ -198,20 +224,22 @@ def verify_project(
         return True, results
 
     try:
-        from bridge_client import MotionBridgeClient
-        from symbol_cache import compile_project_and_cache_symbols
+        from snap2motion.hardware.dll_client import MotionBridgeClient
+        from snap2motion.hardware.symcache import compile_project_and_cache_symbols
+        from snap2motion.loader import resolve_project_base_path
 
+        resolved_base = resolve_project_base_path(input_path)
         cache_out: Path | None = None
         if save_cache:
-            base_dir = input_path.parent if input_path.is_file() else input_path.parent
-            stem = input_path.stem if input_path.is_file() else input_path.name
-            cache_out = base_dir / f"{stem}.{target_key}.symcache.json"
+            out_parent = resolved_base.parent if resolved_base.is_file() else resolved_base.parent
+            stem = resolved_base.stem if resolved_base.is_file() else resolved_base.name
+            cache_out = out_parent / f"{stem}.{target_key}.symcache.json"
 
         with tempfile.TemporaryDirectory(prefix="s2m_verify_") as td:
-            dsm_for_hash = input_path
-            if input_path.is_dir() or input_path.suffix.lower() != ".dsm":
-                # Materialize a temp .dsm so compile_project_and_cache_symbols can hash it
-                dsm_for_hash = Path(td) / f"{input_path.stem}.dsm"
+            dsm_for_hash = resolved_base
+            if sdk_proj is not None or resolved_base.is_dir() or resolved_base.suffix.lower() != ".dsm":
+                stem = resolved_base.stem if resolved_base.suffix else resolved_base.name
+                dsm_for_hash = Path(td) / f"{stem}.dsm"
                 project.dump(dsm_for_hash, validate=False, verify_roundtrip=False)
 
             with MotionBridgeClient(bridge_exe) as client:
@@ -254,8 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "project",
-        type=Path,
-        help="Path to .dsm file, .json export, or --split workspace directory",
+        help="Path to .py / module:attr, .dsm file, .json export, or --split workspace directory",
     )
     parser.add_argument(
         "--target",
