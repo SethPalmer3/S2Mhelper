@@ -490,7 +490,12 @@ class Project:
         out_dir: str | Path | None = None,
     ) -> Any:
         """Compile this project to ARM Thumb-2 purely in Python via `douloi_compiler`."""
-        from douloi_compiler import DouloiCompiler, TARGET_PROFILES as COMPILER_TARGETS, generate_project_pascal as gen_comp
+        from douloi_compiler import (
+            DouloiCompiler,
+            TARGET_PROFILES as COMPILER_TARGETS,
+            generate_project_pascal as gen_comp,
+            resolve_extra_include_path,
+        )
 
         chosen_target = (target or self.target).lower()
         profile = COMPILER_TARGETS[chosen_target]
@@ -502,13 +507,14 @@ class Project:
         dp = self.to_douloi_project()
         std_inc_name = "standard.inc" if any((d / "standard.inc").is_file() for d in search_dirs) else ""
         extra_text = getattr(dp.footer, "extra_text", "").strip()
-        include_extra = bool(extra_text) and any((d / extra_text).is_file() for d in search_dirs)
+        resolved_extra = resolve_extra_include_path(extra_text, search_dirs, std_dir=std_dir)
         gen = gen_comp(
             dp,
             target=profile,
             compile_to_flash=compile_to_flash,
             standard_inc_name=std_inc_name,
-            include_extra_inc=include_extra,
+            include_extra_inc=(resolved_extra is not None),
+            override_network_inc=str(resolved_extra) if resolved_extra is not None else None,
         )
 
         compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)

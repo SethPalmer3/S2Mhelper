@@ -507,6 +507,28 @@ def test_8_unified_loader_cli_and_dedup() -> None:
         assert (build_out / "assembly.lst").is_file()
         assert cli.main(["verify", str(example_py), "--target", "oem-2t", "--skip-dll", "--allow-quirks"]) == 0
 
+        # 5. Relocated Windows extra_text (.enc) resolution & --save-cache guardrail
+        from douloi_compiler import resolve_extra_include_path
+        from snap2motion.verifier import verify_project
+
+        enc_file = tmp / "For_OEM-2T" / "Resources" / "Remote Networks" / "OEM2T_Network.enc"
+        enc_file.parent.mkdir(parents=True, exist_ok=True)
+        enc_file.write_text("{ stub }\n", encoding="utf-8")
+        win_extra = r"C:\Program Files (x86)\Snap2Motion\For_OEM-2T\Resources\Remote Networks\OEM2T_Network.enc"
+        resolved_enc = resolve_extra_include_path(win_extra, [tmp], std_dir=tmp / "For_OEM-2T")
+        assert resolved_enc == enc_file.resolve(), f"Expected {enc_file.resolve()}, got {resolved_enc}"
+
+        ok_sc, stages_sc = verify_project(example_py, target="oem-2t", save_cache=True, skip_dll=True)
+        assert ok_sc is False and stages_sc[-1].status == "FAIL"
+
+        loader_dsm = s2m_root.parent / "loader.dsm"
+        if loader_dsm.is_file():
+            ok_ld, stages_ld = verify_project(
+                loader_dsm, target="oem-2t", compile_to_flash=True, skip_dll=True
+            )
+            assert ok_ld is True, f"loader.dsm verify failed: {stages_ld}"
+            assert "Quirks=0" in stages_ld[1].detail, f"Unexpected quirk warning: {stages_ld[1]}"
+
     print("[PASS] Test 8: Unified S2Mhelper dedup, universal loader & s2m CLI across Python SDK projects")
 
 

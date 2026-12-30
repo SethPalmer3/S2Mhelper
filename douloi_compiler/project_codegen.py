@@ -9,6 +9,7 @@ Consumes `DouloiProject` objects produced by `dsm_tools.ast` (also re-exported b
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from pathlib import Path
 import re
 from typing import Any
 
@@ -47,6 +48,48 @@ DISTRIBUTED_IO_TYPES = {
 class GeneratedProjectSource:
     standard_aut: str
     source_aut: str
+
+
+def resolve_extra_include_path(
+    extra_text: str | None,
+    search_dirs: list[Path] | tuple[Path, ...] = (),
+    std_dir: Path | None = None,
+) -> Path | None:
+    """Resolve a project's `footer.extra_text` include path across relocated/POSIX installs."""
+    raw = (extra_text or "").strip()
+    if not raw or not raw.lower().endswith((".enc", ".inc", ".pas", ".aut")):
+        return None
+
+    candidates: list[Path] = [Path(raw)]
+    for d in search_dirs:
+        candidates.append(d / raw)
+
+    norm = raw.replace("\\", "/")
+    if norm != raw:
+        candidates.append(Path(norm))
+        for d in search_dirs:
+            candidates.append(d / norm)
+
+    match = re.search(r"(?:^|/)For_[^/]+/(.+)$", norm, re.IGNORECASE)
+    if match:
+        rel_sub = match.group(1)
+        if std_dir is not None:
+            candidates.append(std_dir / rel_sub)
+        for d in search_dirs:
+            candidates.append(d / rel_sub)
+
+    basename = norm.rsplit("/", 1)[-1]
+    if std_dir is not None:
+        candidates.append(std_dir / basename)
+        candidates.append(std_dir / "Resources" / "Remote Networks" / basename)
+        candidates.append(std_dir / "Resources" / "Utility Programs" / basename)
+    for d in search_dirs:
+        candidates.append(d / basename)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
 
 
 def generate_standard_aut(

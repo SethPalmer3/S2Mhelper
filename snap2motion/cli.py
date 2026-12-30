@@ -22,6 +22,7 @@ from douloi_compiler import (
     TARGET_PROFILES,
     decrypt_enc_source,
     generate_project_pascal,
+    resolve_extra_include_path,
 )
 from dsm_tools import DSMValidationError, DouloiProject, TrimOptions
 
@@ -79,13 +80,14 @@ def compile_cli_input(
                 search_dirs.insert(0, proj_base_dir)
             has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
             extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
-            has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+            resolved_extra = resolve_extra_include_path(extra_inc, search_dirs, std_dir=std_dir)
             gen = generate_project_pascal(
                 project,
                 target=profile,
                 compile_to_flash=flash,
                 standard_inc_name="standard.inc" if has_standard_inc else "",
-                include_extra_inc=has_extra_inc,
+                include_extra_inc=(resolved_extra is not None),
+                override_network_inc=str(resolved_extra) if resolved_extra is not None else None,
             )
             compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
             if out_path is not None:

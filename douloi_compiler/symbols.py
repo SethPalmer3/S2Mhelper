@@ -658,7 +658,6 @@ class SymbolTable:
             ("Exp", [("x", D, False)], D),
             ("Pow", [("base", D, False), ("exp", D, False)], D),
             # Motion / Axis firmware hooks used by standard.inc & projects
-            ("SystemSetCurrent", [("anAxis", L, True), ("Amps", S, False)], None),
             ("HandleOnEventDispatcherFault", [("Code", L, False)], None),
             ("WordSampleCount", [], I),
             ("SampleCount", [], L),
@@ -882,6 +881,9 @@ class SymbolTable:
         # Also add EndOfFile to TFile (exact spelling from 0x00614f00)
         self._reg_fw_proc(t_file.scope, "EndOfFile", [], B, owner=t_file)
 
+        # Register SystemSetCurrent with T1Axis parameter (exact MotionLib32 signature)
+        self._reg_fw_proc(G, "SystemSetCurrent", [("anAxis", t_1axis, True), ("Amps", S, False)], None)
+
         # --- Standalone fallback definitions for standard.inc / Network_*.enc ---
         # Registered with allow_redefine=True so real vendor standard.inc / Network_*.enc
         # cleanly overrides them whenever installed on disk.
@@ -899,6 +901,33 @@ class SymbolTable:
             self.t_single, self.t_double, self.t_string,
         )
         G = self.global_scope
+
+        # Standard system escape code constants from standard.inc
+        for cname, cval in (
+            ("DivideBy0EscapeCode", 10),
+            ("SampleOverrunEscapecode", 11),
+            ("AxisNotValidEscapecode", 12),
+            ("SpeedNegativeEscapeCode", 13),
+            ("UserAccelIs0OrNegativeEscapeCode", 16),
+            ("UserDecelIs0OrNegativeEscapeCode", 17),
+            ("UnableToResumeTaskEscapeCode", 19),
+            ("UnableToBeginTaskEscapeCode", 20),
+            ("MotionOverRunEscapeCode", 23),
+            ("AxisIsBusyEscapeCode", 24),
+            ("ObjectNotInitializedEscapeCode", 29),
+            ("ParameterOutOfRangeEscapeCode", 31),
+            ("WatchdogFailedToResetEscapeCode", 32),
+            ("NeighborCommunicationEscapeCode", 38),
+            ("StringErrorEscapeCode", 39),
+            ("FloatingPointErrorEscapeCode", 40),
+            ("TaskStackOverflowEscapeCode", 41),
+            ("AddressIsNilEscapeCode", 42),
+            ("PositionLimitEscapeCode", 45),
+            ("EthernetSocketInitializationFailed", 55),
+            ("ModbusCommunicationPackageRequiredEscapeCode", 59),
+            ("UnresponsiveRemoteControllerEscapeCode", 60),
+        ):
+            G.define(ConstSymbol(cname, "const", cval, I), allow_redefine=True)
 
         # Color & line-style constants from standard.inc
         for cname, cval in (
@@ -921,10 +950,35 @@ class SymbolTable:
         self._reg_fw_proc(G, "Initialize", [], None)
         self._reg_fw_proc(G, "SetMicrostepsPerStep", [("anAxis", t_1axis, True), ("aCount", L, False)], None)
 
-        # Distributed controller base type
+        # Distributed controller base type & MasterComm singleton
         t_dist_ctrl = make_obj("TDistributedController")
         t_dist_ctrl.add_field("NodeNumber", L)
         self._reg_fw_proc(t_dist_ctrl.scope, "Initialize", [("aNodeNumber", L, False)], None, owner=t_dist_ctrl)
+
+        mc_t = make_obj("TMasterCommFallback")
+        mc_t.is_singleton = True
+        self._reg_fw_proc(mc_t.scope, "Initialize", [("aCount", L, False)], None, owner=mc_t)
+        self._reg_fw_proc(mc_t.scope, "SetBaudRate", [("aBaud", L, False)], None, owner=mc_t)
+        self._reg_fw_proc(mc_t.scope, "Mount", [], None, owner=mc_t)
+        self._reg_fw_proc(mc_t.scope, "Dismount", [], None, owner=mc_t)
+        self._reg_fw_proc(mc_t.scope, "DetectRemoteControllers", [], L, owner=mc_t)
+        self._reg_fw_proc(mc_t.scope, "RecoverCommunication", [], None, owner=mc_t)
+        G.define(VarSymbol("MasterComm", "var", mc_t, "global", self.alloc_global(4)), allow_redefine=True)
+
+        # Global helpers from OEM2T_Network.enc / standard.inc
+        self._reg_fw_proc(G, "RemoteNetworkMount", [], None)
+        self._reg_fw_proc(G, "RemoteNetworkDismount", [], None)
+        self._reg_fw_proc(G, "SetCurrent", [("anAxis", t_1axis, True), ("Amps", S, False)], None)
+        self._reg_fw_proc(G, "TurnYellowLED", [("aState", B, False)], None)
+        self._reg_fw_proc(G, "AnalogInput", [("anIndex", L, False)], S)
+        self._reg_fw_proc(G, "SetAnalogOutput", [("anIndex", L, False), ("aVoltage", S, False)], None)
+        self._reg_fw_proc(G, "WaitUntilTaskIsFinished", [("aTaskAddr", L, False)], None)
+        self._reg_fw_proc(G, "AddToNumber", [("aVar", D, True), ("aDelta", D, False)], None)
+        self._reg_fw_proc(G, "SubtractFromNumber", [("aVar", D, True), ("aDelta", D, False)], None)
+        self._reg_fw_proc(G, "AddToLongint", [("aVar", L, True), ("aDelta", L, False)], None)
+        self._reg_fw_proc(G, "SubtractFromLongint", [("aVar", L, True), ("aDelta", L, False)], None)
+        self._reg_fw_proc(G, "AddToInteger", [("aVar", I, True), ("aDelta", I, False)], None)
+        self._reg_fw_proc(G, "SubtractFromInteger", [("aVar", I, True), ("aDelta", I, False)], None)
 
         # Named digital/analog I/O types (local & distributed)
         for type_name, is_digital, is_output, is_dist in (
@@ -994,8 +1048,23 @@ class SymbolTable:
                 [("aController", t_dist_ctrl, True), ("anAxisNumber", L, False)],
                 None, owner=da_t,
             )
+            self._reg_fw_proc(da_t.scope, "SetCurrent", [("Amps", S, False)], None, owner=da_t)
+            self._reg_fw_proc(da_t.scope, "SetMicrostepsPerStep", [("aCount", L, False)], None, owner=da_t)
 
         # Common UI / string helper routines from standard.inc
+        t_plate_type = self.lookup_type("TPlate")
+        if t_plate_type is not None:
+            self._reg_fw_proc(G, "SaveImage", [("aPlate", t_plate_type, True)], None)
+        t_listbox_type = self.lookup_type("TListBox")
+        if t_listbox_type is not None:
+            for fn, ret in (
+                ("ListBoxReadlnDouble", D),
+                ("ListBoxReadlnSingle", S),
+                ("ListBoxReadlnLongint", L),
+                ("ListBoxReadlnInteger", I),
+            ):
+                self._reg_fw_proc(G, fn, [("aListBox", t_listbox_type, True)], ret)
+            self._reg_fw_proc(G, "ListBoxReadlnString", [("aListBox", t_listbox_type, True), ("aStr", STR, True)], None)
         t_editor_type = self.lookup_type("TEditor")
         t_static_type = self.lookup_type("TStatic")
         if t_editor_type is not None:

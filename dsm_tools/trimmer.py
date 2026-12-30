@@ -969,20 +969,21 @@ def measure_compiled_size(
     snap_dir: str | Path = r"C:\Program Files (x86)\Snap2Motion",
 ) -> CompiledSizeSnapshot:
     """Compile `project` in memory with the Python DouloiCompiler and return exact byte sizes."""
-    from douloi_compiler import TARGET_PROFILES, DouloiCompiler, generate_project_pascal
+    from douloi_compiler import TARGET_PROFILES, DouloiCompiler, generate_project_pascal, resolve_extra_include_path
 
     profile = TARGET_PROFILES[target]
     std_dir = Path(snap_dir) / profile.standard_inc_dir
     search_dirs = [std_dir] if std_dir.is_dir() else []
     has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
     extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
-    has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+    resolved_extra = resolve_extra_include_path(extra_inc, search_dirs, std_dir=std_dir)
     gen = generate_project_pascal(
         project,
         profile,
         compile_to_flash=compile_to_flash,
         standard_inc_name="standard.inc" if has_standard_inc else "",
-        include_extra_inc=has_extra_inc,
+        include_extra_inc=(resolved_extra is not None),
+        override_network_inc=str(resolved_extra) if resolved_extra is not None else None,
     )
     comp = DouloiCompiler(profile, search_dirs=search_dirs, emit_comments=False)
     comp.compile_source(gen.standard_aut, filename="standard.aut")

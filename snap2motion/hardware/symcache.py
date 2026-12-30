@@ -322,7 +322,7 @@ def compile_project_and_cache_symbols(
     status_cb: Callable[[str], None] | None = None,
 ) -> SymbolCache:
     """Compile a `DouloiProject` or `snap2motion.Project` via MotionLib32 once and save `.symcache.json`."""
-    from douloi_compiler import TARGET_PROFILES, generate_project_pascal
+    from douloi_compiler import TARGET_PROFILES, generate_project_pascal, resolve_extra_include_path
 
     def report(msg: str) -> None:
         if status_cb:
@@ -338,7 +338,16 @@ def compile_project_and_cache_symbols(
     if hasattr(project, "generate_pascal"):
         std_text, src_text = project.generate_pascal(target=target, compile_to_flash=compile_to_flash)
     else:
-        generated = generate_project_pascal(project, profile, compile_to_flash=compile_to_flash)
+        extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
+        resolved_extra = resolve_extra_include_path(
+            extra_inc, [Path(dsm_path).resolve().parent, target_dir], std_dir=target_dir
+        )
+        generated = generate_project_pascal(
+            project,
+            profile,
+            compile_to_flash=compile_to_flash,
+            override_network_inc=str(resolved_extra) if resolved_extra is not None else None,
+        )
         std_text, src_text = generated.standard_aut, generated.source_aut
 
     with tempfile.TemporaryDirectory(prefix="s2m_compile_") as tmp_str:

@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+import struct
+import sys
 import tempfile
 import time
 from typing import Any
@@ -21,10 +23,11 @@ from douloi_compiler import (
     LexError,
     TARGET_PROFILES,
     generate_project_pascal,
+    resolve_extra_include_path,
 )
 from dsm_tools import DouloiProject
 
-from .hardware.dll_client import BRIDGE_EXE, DEFAULT_SNAP_DIR, MotionBridgeClient
+from .hardware.dll_client import BRIDGE_EXE, DEFAULT_SNAP_DIR, DirectCtypesMotionDll, MotionBridgeClient
 from .hardware.symcache import compile_project_and_cache_symbols
 
 _LOAD_DOULOI_HOOK: Callable[[str | Path, bool], tuple[DouloiProject, Path, str, Any | None]] | None = None
@@ -220,13 +223,14 @@ def _run_stage_2_and_3(
             search_dirs.append(std_dir)
         has_standard_inc = any((d / "standard.inc").is_file() for d in search_dirs)
         extra_inc = getattr(getattr(project, "footer", None), "extra_text", "").strip()
-        has_extra_inc = bool(extra_inc) and any((d / extra_inc).is_file() for d in search_dirs)
+        resolved_extra = resolve_extra_include_path(extra_inc, search_dirs, std_dir=std_dir)
         gen = generate_project_pascal(
             project,
             target=profile,
             compile_to_flash=compile_to_flash,
             standard_inc_name="standard.inc" if has_standard_inc else "",
-            include_extra_inc=has_extra_inc,
+            include_extra_inc=(resolved_extra is not None),
+            override_network_inc=str(resolved_extra) if resolved_extra is not None else None,
         )
         compiler = DouloiCompiler(target=profile, search_dirs=search_dirs)
         compiler.compile_source(gen.standard_aut, filename="standard.aut")
@@ -282,6 +286,15 @@ def _run_stage_2_and_3(
     dll_path = std_dir / "MotionLib32.dll"
 
     if skip_dll:
+        if save_cache:
+            results.append(StageResult(
+                name="3. Real MotionLib32.dll Compile",
+                status="FAIL",
+                elapsed_s=0.0,
+                detail="Cannot --save-cache when --skip-dll is set (MotionLib32.dll is required to build .symcache.json)",
+                messages=[],
+            ))
+            return False, results
         results.append(StageResult(
             name="3. Real MotionLib32.dll Compile",
             status="SKIP",
@@ -291,13 +304,32 @@ def _run_stage_2_and_3(
         ))
         return True, results
 
-    if not bridge_exe.is_file() or not dll_path.is_file():
-        missing = [str(p) for p in (bridge_exe, dll_path) if not p.is_file()]
+    can_direct_ctypes = sys.platform == "win32" and struct.calcsize("P") * 8 == 32
+    can_bridge = sys.platform == "win32" and bridge_exe.is_file()
+    if sys.platform != "win32" or not dll_path.is_file() or (not can_direct_ctypes and not can_bridge):
+        if sys.platform != "win32" or not dll_path.is_file():
+            detail = f"Vendor {profile.standard_inc_dir}/MotionLib32.dll unavailable on {sys.platform} (checked {dll_path})"
+        else:
+            detail = f"MotionBridge32.exe missing and Python is not 32-bit Windows (checked {bridge_exe})"
+        if save_cache:
+            results.append(StageResult(
+                name="3. Real MotionLib32.dll Compile",
+                status="FAIL",
+                elapsed_s=time.perf_counter() - t2,
+                detail=detail,
+                messages=[
+                    "Building a hardware-accurate .symcache.json requires compiling with Windows "
+                    "For_<Target>/MotionLib32.dll + standard.inc (run 's2m verify ... --save-cache' "
+                    "on the Windows Snap2Motion PC, or import Snap2Motion.exe's SymbolTree.lst with "
+                    "'s2m import-symtree')."
+                ],
+            ))
+            return False, results
         results.append(StageResult(
             name="3. Real MotionLib32.dll Compile",
             status="SKIP",
             elapsed_s=time.perf_counter() - t2,
-            detail=f"Vendor DLL or bridge missing: {', '.join(missing)}",
+            detail=detail,
             messages=[],
         ))
         return True, results
@@ -326,7 +358,8 @@ def _run_stage_2_and_3(
                 dsm_for_hash = Path(td) / f"{stem}.dsm"
                 project.dump(dsm_for_hash, validate=False, verify_roundtrip=False)
 
-            with MotionBridgeClient(bridge_exe) as client:
+            client_cm = DirectCtypesMotionDll() if (can_direct_ctypes and not bridge_exe.is_file()) else MotionBridgeClient(bridge_exe)
+            with client_cm as client:
                 client.load_dll(dll_path)
                 client.connect(port=0, simulation=True)
                 cache = compile_project_and_cache_symbols(
